@@ -49,7 +49,6 @@ class MainActivity : ComponentActivity() {
         "เกาหลี" to "korean"
     )
 
-    private var targetSpinner: Spinner? = null
     private var scriptSpinner: Spinner? = null
     private var projectionLauncher: ActivityResultLauncher<Intent>? = null
     private var notifLauncher: ActivityResultLauncher<String>? = null
