@@ -8,20 +8,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.Gravity
+import android.util.Log
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import com.google.mlkit.nl.translate.TranslateLanguage
 
 class MainActivity : ComponentActivity() {
 
-    // ชื่อภาษา -> รหัสของ ML Kit
     private val targets = linkedMapOf(
         "ไทย" to TranslateLanguage.THAI,
         "อังกฤษ" to TranslateLanguage.ENGLISH,
@@ -41,7 +42,6 @@ class MainActivity : ComponentActivity() {
         "ตุรกี" to TranslateLanguage.TURKISH
     )
 
-    // สคริปต์ของข้อความบนหน้าจอที่จะให้ OCR อ่าน
     private val scripts = linkedMapOf(
         "ละติน (อังกฤษ ฝรั่งเศส สเปน ฯลฯ)" to "latin",
         "จีน" to "chinese",
@@ -49,30 +49,48 @@ class MainActivity : ComponentActivity() {
         "เกาหลี" to "korean"
     )
 
-    private lateinit var targetSpinner: Spinner
-    private lateinit var scriptSpinner: Spinner
-
-    private val projectionLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-            val data = r.data
-            if (r.resultCode == RESULT_OK && data != null) {
-                val i = Intent(this, OverlayService::class.java).apply {
-                    putExtra(OverlayService.EXTRA_CODE, r.resultCode)
-                    putExtra(OverlayService.EXTRA_DATA, data)
-                    putExtra(OverlayService.EXTRA_TARGET, targets.values.elementAt(targetSpinner.selectedItemPosition))
-                    putExtra(OverlayService.EXTRA_SCRIPT, scripts.values.elementAt(scriptSpinner.selectedItemPosition))
-                }
-                startForegroundService(i)
-                Toast.makeText(this, "เริ่มแล้ว ไปเปิดแอปที่ต้องการแล้วแตะปุ่ม 🌐", Toast.LENGTH_LONG).show()
-                moveTaskToBack(true)
-            }
-        }
-
-    private val notifLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* ไม่บังคับ */ }
+    private var targetSpinner: Spinner? = null
+    private var scriptSpinner: Spinner? = null
+    private var projectionLauncher: ActivityResultLauncher<Intent>? = null
+    private var notifLauncher: ActivityResultLauncher<String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            buildUi()
+        } catch (t: Throwable) {
+            showError(t)
+        }
+    }
+
+    private fun showError(t: Throwable) {
+        val tv = TextView(this).apply {
+            text = "เกิดข้อผิดพลาด:\n" + Log.getStackTraceString(t)
+            textSize = 12f
+            setTextIsSelectable(true)
+            setPadding(30, 90, 30, 30)
+        }
+        setContentView(ScrollView(this).apply { addView(tv) })
+    }
+
+    private fun buildUi() {
+        projectionLauncher =
+            registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+                val data = r.data
+                if (r.resultCode == RESULT_OK && data != null) {
+                    val i = Intent(this, OverlayService::class.java).apply {
+                        putExtra(OverlayService.EXTRA_CODE, r.resultCode)
+                        putExtra(OverlayService.EXTRA_DATA, data)
+                        putExtra(OverlayService.EXTRA_TARGET, targets.values.elementAt(targetSpinner!!.selectedItemPosition))
+                        putExtra(OverlayService.EXTRA_SCRIPT, scripts.values.elementAt(scriptSpinner!!.selectedItemPosition))
+                    }
+                    startForegroundService(i)
+                    Toast.makeText(this, "เริ่มแล้ว ไปเปิดแอปที่ต้องการแล้วแตะปุ่ม 🌐", Toast.LENGTH_LONG).show()
+                    moveTaskToBack(true)
+                }
+            }
+        notifLauncher =
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
         val pad = (20 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply {
@@ -82,7 +100,7 @@ class MainActivity : ComponentActivity() {
 
         fun label(t: String) = TextView(this).apply { text = t; textSize = 14f; setPadding(0, pad / 2, 0, 4) }
 
-        root.addView(TextView(this).apply { text = "🌐 แปลหน้าจอ"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "แปลหน้าจอ"; textSize = 26f })
         root.addView(label("แปลเป็นภาษา"))
         targetSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, targets.keys.toList())
@@ -97,7 +115,7 @@ class MainActivity : ComponentActivity() {
 
         root.addView(Button(this).apply {
             text = "เริ่มใช้งาน"
-            setOnClickListener { start() }
+            setOnClickListener { try { start() } catch (t: Throwable) { showError(t) } }
         })
         root.addView(Button(this).apply {
             text = "หยุด"
@@ -106,7 +124,6 @@ class MainActivity : ComponentActivity() {
         root.addView(TextView(this).apply {
             text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้"
             textSize = 12f
-            gravity = Gravity.START
             setPadding(0, pad, 0, 0)
         })
         setContentView(root)
@@ -118,8 +135,8 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 33) notifLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        projectionLauncher?.launch(mpm.createScreenCaptureIntent())
     }
 }
