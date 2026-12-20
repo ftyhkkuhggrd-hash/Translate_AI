@@ -50,6 +50,7 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -77,6 +78,8 @@ class OverlayService : Service() {
         private const val CHANNEL = "screen_translator"
     }
 
+    private class Cand(val box: Rect, val text: String, val score: Float)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var wm: WindowManager
@@ -98,7 +101,7 @@ class OverlayService : Service() {
     private var lastDone = 0L
 
     private var target = TranslateLanguage.THAI
-    private var recognizer: TextRecognizer? = null
+    private var recognizers: List<Pair<String, TextRecognizer>> = emptyList()
     private val translators = HashMap<String, Translator>()
     private val langId by lazy { LanguageIdentification.getClient() }
 
@@ -110,6 +113,13 @@ class OverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun makeRecognizer(kind: String): TextRecognizer = when (kind) {
+        "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        "japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        "korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+        else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
 
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -132,12 +142,9 @@ class OverlayService : Service() {
         }
 
         target = intent.getStringExtra(EXTRA_TARGET) ?: TranslateLanguage.THAI
-        recognizer = when (intent.getStringExtra(EXTRA_SCRIPT)) {
-            "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-            "japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-            "korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-            else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        }
+        val script = intent.getStringExtra(EXTRA_SCRIPT) ?: "all"
+        val kinds = if (script == "all") listOf("latin", "chinese", "japanese", "korean") else listOf(script)
+        recognizers = kinds.map { it to makeRecognizer(it) }
 
         val code = intent.getIntExtra(EXTRA_CODE, 0)
         val data = intent.getParcelableExtra<Intent>(EXTRA_DATA)
@@ -180,7 +187,6 @@ class OverlayService : Service() {
         )
     }
 
-    // หมุนหน้าจอ (แนวตั้ง <-> แนวนอน): ปรับขนาดการจับภาพใหม่
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         handler.postDelayed({ refreshForRotation() }, 400)
@@ -355,22 +361,84 @@ class OverlayService : Service() {
         return if (rowPad == 0) full else Bitmap.createBitmap(full, 0, 0, w, h)
     }
 
+    // คะแนนว่าข้อความนี้ตรงกับสคริปต์ของตัวอ่านแค่ไหน (ใช้เลือกผลที่ดีที่สุดในโหมด "ทั้งหมด")
+    private fun scriptScore(kind: String, text: String): Float {
+        var total = 0
+        var match = 0
+        for (ch in text) {
+            if (ch.isWhitespace()) continue
+            total++
+            val c = ch.code
+            val ok = when (kind) {
+                "chinese" -> c in 0x4E00..0x9FFF
+                "japanese" -> c in 0x4E00..0x9FFF || c in 0x3040..0x30FF
+                "korean" -> c in 0xAC00..0xD7AF || c in 0x1100..0x11FF || c in 0x3130..0x318F
+                else -> c < 0x250 && ch.isLetterOrDigit()
+            }
+            if (ok) match++
+        }
+        return if (total == 0) 0f else match.toFloat() / total
+    }
+
+    private fun overlaps(a: Rect, b: Rect): Boolean {
+        val i = Rect()
+        if (!i.setIntersect(a, b)) return false
+        val inter = i.width().toLong() * i.height().toLong()
+        val smaller = minOf(
+            a.width().toLong() * a.height().toLong(),
+            b.width().toLong() * b.height().toLong()
+        )
+        return smaller > 0 && inter * 10 > smaller * 4
+    }
+
     private suspend fun recognizeAndTranslate(bmp: Bitmap): List<Pair<Rect, String>> {
-        val rec = recognizer ?: return emptyList()
-        val result = rec.process(InputImage.fromBitmap(bmp, 0)).await()
-        val items = ArrayList<Pair<Rect, String>>()
-        for (block in result.textBlocks) {
-            val box = block.boundingBox ?: continue
-            val text = block.text.replace("\n", " ").trim()
-            if (text.length < 2) continue
-            val translated = try {
-                translate(text)
+        val image = InputImage.fromBitmap(bmp, 0)
+        val multi = recognizers.size > 1
+        val cands = ArrayList<Cand>()
+        for ((kind, rec) in recognizers) {
+            var result: Text? = null
+            try {
+                result = rec.process(image).await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                null
-            } ?: continue
-            items.add(box to translated)
+                // ข้ามตัวอ่านที่ล้มเหลว
+            }
+            if (result == null) continue
+            for (block in result.textBlocks) {
+                val box = block.boundingBox ?: continue
+                val text = block.text.replace("\n", " ").trim()
+                if (text.length < 2) continue
+                val score = scriptScore(kind, text)
+                if (multi && score < 0.3f) continue
+                cands.add(Cand(box, text, score))
+            }
+        }
+
+        val sorted = cands.sortedWith(
+            compareByDescending<Cand> { it.score }.thenByDescending { it.text.length }
+        )
+        val chosen = ArrayList<Cand>()
+        for (c in sorted) {
+            var clash = false
+            for (o in chosen) {
+                if (overlaps(o.box, c.box)) { clash = true; break }
+            }
+            if (!clash) chosen.add(c)
+        }
+
+        val items = ArrayList<Pair<Rect, String>>()
+        for (c in chosen) {
+            var translated: String? = null
+            try {
+                translated = translate(c.text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // ข้ามข้อความที่แปลไม่ได้
+            }
+            if (translated == null) continue
+            items.add(c.box to translated)
         }
         return items
     }
@@ -390,16 +458,22 @@ class OverlayService : Service() {
         return tr.translate(text).await()
     }
 
-    // ---------- แสดงคำแปล ----------
+    // ---------- แสดงคำแปล (ใช้ค่าจากหน้าตั้งค่า) ----------
     private fun showOverlay(items: List<Pair<Rect, String>>) {
+        val textMax = Prefs.getInt(this, "textMax", 20).coerceIn(10, 40)
+        val bg = Prefs.themeBg(this)
+        val fg = Prefs.themeFg(this)
+        val winAlpha = Prefs.getInt(this, "opacity", 80).coerceIn(40, 80) / 100f
+        val baseMs = Prefs.getInt(this, "seconds", 5).coerceIn(2, 15) * 1000L
+
         val root = FrameLayout(this)
         for ((box, text) in items) {
             val tv = TextView(this).apply {
                 this.text = text
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor("#F0202030"))
+                setTextColor(fg)
+                setBackgroundColor(bg)
                 setPadding(6, 2, 6, 2)
-                setAutoSizeTextTypeUniformWithConfiguration(8, 20, 1, TypedValue.COMPLEX_UNIT_SP)
+                setAutoSizeTextTypeUniformWithConfiguration(8, textMax, 1, TypedValue.COMPLEX_UNIT_SP)
             }
             root.addView(
                 tv,
@@ -409,7 +483,7 @@ class OverlayService : Service() {
                 }
             )
         }
-        // หน้าต่างนี้ไม่รับการแตะ (แตะทะลุไปเล่นเกมได้) และต้องโปร่งแสงไม่เกิน 0.8 ตามกฎ Android 12+
+        // แตะทะลุไปเล่นเกมได้ และความโปร่งแสงของหน้าต่างต้องไม่เกิน 0.8 ตามกฎ Android 12+
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -419,7 +493,7 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
-            alpha = 0.8f
+            alpha = winAlpha
             if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -427,9 +501,8 @@ class OverlayService : Service() {
         wm.addView(root, lp)
         overlay = root
 
-        // หายเองตามความยาวข้อความ (3 วินาที + 0.07 วินาทีต่อตัวอักษร สูงสุด 15 วินาที)
         val chars = items.sumOf { it.second.length }
-        val ms = (3000L + chars * 70L).coerceAtMost(15000L)
+        val ms = (baseMs + chars * 70L).coerceAtMost(30000L)
         val r = Runnable { removeOverlay() }
         hideRunnable = r
         handler.postDelayed(r, ms)
@@ -452,6 +525,7 @@ class OverlayService : Service() {
         display?.release()
         reader?.close()
         projection?.stop()
+        recognizers.forEach { runCatching { it.second.close() } }
         translators.values.forEach { it.close() }
         scope.cancel()
         super.onDestroy()
