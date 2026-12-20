@@ -173,7 +173,6 @@ class OverlayService : Service() {
     private var target = TranslateLanguage.THAI
     private var recognizers: List<Pair<String, TextRecognizer>> = emptyList()
     private val translators = HashMap<String, Translator>()
-    private val cache = HashMap<String, Tr>()
     private val skip = HashSet<String>()
     private val langId by lazy { LanguageIdentification.getClient() }
 
@@ -497,6 +496,7 @@ class OverlayService : Service() {
                 } finally {
                     stopSpin()
                     button?.visibility = View.VISIBLE
+                    History.flush(applicationContext)
                     scheduleHide()
                     busy = false
                     lastDone = SystemClock.elapsedRealtime()
@@ -630,12 +630,16 @@ class OverlayService : Service() {
     }
 
     private suspend fun translate(text: String): Tr? {
-        cache[text]?.let { return it }
+        val saved = History.get(applicationContext, target, text)
+        if (saved != null) return Tr(saved.translated, saved.src)
         if (skip.contains(text)) return null
         val code = langId.identifyLanguage(text).await()
-        if (code == "und") { skip.add(text); return null }
-        val src = TranslateLanguage.fromLanguageTag(code)
-        if (src == null || src == target) { skip.add(text); return null }
+        val src = if (code == "und") null else TranslateLanguage.fromLanguageTag(code)
+        if (src == null || src == target) {
+            if (skip.size > 2000) skip.clear()
+            skip.add(text)
+            return null
+        }
         val key = "$src>$target"
         val tr = translators.getOrPut(key) {
             Translation.getClient(
@@ -644,10 +648,8 @@ class OverlayService : Service() {
         }
         tr.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
         val out: String = tr.translate(text).await()
-        val result = Tr(out, src)
-        if (cache.size > 500) cache.clear()
-        cache[text] = result
-        return result
+        History.put(applicationContext, target, text, out, src)
+        return Tr(out, src)
     }
 
     // ---------- แสดงคำแปล (แต่ละกล่องเป็นหน้าต่างของตัวเอง แตะได้เฉพาะในกล่อง) ----------
@@ -748,6 +750,10 @@ class OverlayService : Service() {
         zone("คำแปล ($target)", item.translated, target)
 
         box.addView(Button(this).apply {
+            text = "✏️ แก้คำแปล (เปิดแอป)"
+            setOnClickListener { openEdit(item) }
+        })
+        box.addView(Button(this).apply {
             text = "ปิด"
             setOnClickListener { removeOverlay() }
         })
@@ -764,6 +770,19 @@ class OverlayService : Service() {
             popup = box
         } catch (e: Exception) {
             toast("เปิดกล่องข้อความไม่สำเร็จ: ${e.message}")
+        }
+    }
+
+    private fun openEdit(item: Item) {
+        try {
+            val i = Intent(this, HistoryActivity::class.java)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            i.putExtra("edit_text", item.original)
+            i.putExtra("edit_target", target)
+            startActivity(i)
+            removeOverlay()
+        } catch (e: Exception) {
+            toast("เปิดหน้าแก้ไขไม่สำเร็จ: ${e.message}")
         }
     }
 
@@ -801,6 +820,7 @@ class OverlayService : Service() {
         removeSelection()
         button?.let { runCatching { wm.removeView(it) } }
         runCatching { tts?.shutdown() }
+        History.flush(applicationContext)
         display?.release()
         reader?.close()
         projection?.stop()
