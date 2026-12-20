@@ -56,7 +56,6 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -68,7 +67,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -83,6 +84,7 @@ class OverlayService : Service() {
         const val EXTRA_TARGET = "target"
         const val EXTRA_SCRIPT = "script"
         private const val CHANNEL = "screen_translator"
+        private const val MAX_BOXES = 40
     }
 
     private class Cand(val box: Rect, val text: String, val score: Float)
@@ -162,12 +164,17 @@ class OverlayService : Service() {
     private var popup: View? = null
     private var selectView: View? = null
     private var hideRunnable: Runnable? = null
+    private var shownChars = 0
+    private var epoch = 0
+    private var tOcr = 0L
     private var busy = false
     private var lastDone = 0L
 
     private var target = TranslateLanguage.THAI
     private var recognizers: List<Pair<String, TextRecognizer>> = emptyList()
     private val translators = HashMap<String, Translator>()
+    private val cache = HashMap<String, Tr>()
+    private val skip = HashSet<String>()
     private val langId by lazy { LanguageIdentification.getClient() }
 
     private var tts: TextToSpeech? = null
@@ -234,7 +241,25 @@ class OverlayService : Service() {
 
         setupCapture()
         showButton()
+        warmUp()
         return START_NOT_STICKY
+    }
+
+    // วอร์มอัปตัวอ่านภาพและตัวตรวจภาษา ให้การแปลครั้งแรกไม่สะดุด
+    private fun warmUp() {
+        scope.launch {
+            try {
+                val img = InputImage.fromBitmap(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888), 0)
+                for ((_, rec) in recognizers) {
+                    try { rec.process(img).await() } catch (e: Exception) { }
+                }
+                try { langId.identifyLanguage("hello world").await() } catch (e: Exception) { }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // ไม่เป็นไร
+            }
+        }
     }
 
     // ---------- ขนาดหน้าจอ / จับภาพ ----------
@@ -375,11 +400,10 @@ class OverlayService : Service() {
     }
 
     // ---------- เลือกกรอบ ----------
-    private fun fullScreenParams(touchable: Boolean): WindowManager.LayoutParams {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+    private fun fullScreenParams(): WindowManager.LayoutParams {
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
@@ -400,7 +424,7 @@ class OverlayService : Service() {
             }
         }
         try {
-            wm.addView(v, fullScreenParams(true))
+            wm.addView(v, fullScreenParams())
             selectView = v
             toast("ลากกรอบครอบข้อความที่ต้องการแปล")
         } catch (e: Exception) {
@@ -421,8 +445,8 @@ class OverlayService : Service() {
     }
 
     private fun translateScreen(region: Rect? = null) {
-        val now = SystemClock.elapsedRealtime()
-        if (busy || now - lastDone < 700) return
+        val tStart = SystemClock.elapsedRealtime()
+        if (busy || tStart - lastDone < 500) return
         if (lowBattery()) {
             toast("แบตเตอรี่ต่ำ แอปแปลหน้าจอหยุดทำงานเพื่อประหยัดแบต")
             stopSelf()
@@ -430,6 +454,7 @@ class OverlayService : Service() {
         }
         busy = true
         removeOverlay()
+        shownChars = 0
         button?.visibility = View.INVISIBLE
         handler.postDelayed({
             scope.launch {
@@ -453,11 +478,17 @@ class OverlayService : Service() {
                         oy = t
                     }
                     startSpin()
-                    val items = withTimeoutOrNull(60_000L) { recognizeAndTranslate(work, ox, oy) }
+                    val shown = withTimeoutOrNull(60_000L) { recognizeAndShow(work, ox, oy) }
+                    val end = SystemClock.elapsedRealtime()
                     when {
-                        items == null -> toast("แปลนานเกินไป ยกเลิกแล้ว ลองอีกครั้ง (ครั้งแรกต้องมีเน็ตเพื่อโหลดโมเดลภาษา)")
-                        items.isEmpty() -> toast("ไม่พบข้อความที่ต้องแปล")
-                        else -> showOverlay(items)
+                        shown == null -> toast("แปลนานเกินไป ยกเลิกแล้ว ลองอีกครั้ง (ครั้งแรกต้องมีเน็ตเพื่อโหลดโมเดลภาษา)")
+                        shown == 0 -> toast("ไม่พบข้อความที่ต้องแปล")
+                        else -> toast(
+                            String.format(
+                                Locale.US, "เสร็จใน %.1f วินาที (อ่านภาพ %.1f)",
+                                (end - tStart) / 1000.0, (tOcr - tStart) / 1000.0
+                            )
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -466,15 +497,16 @@ class OverlayService : Service() {
                 } finally {
                     stopSpin()
                     button?.visibility = View.VISIBLE
+                    scheduleHide()
                     busy = false
                     lastDone = SystemClock.elapsedRealtime()
                 }
             }
-        }, 350)
+        }, 150)
     }
 
     private suspend fun grabFrame(): Bitmap? {
-        repeat(6) {
+        repeat(10) {
             val img = reader?.acquireLatestImage()
             if (img != null) {
                 try {
@@ -483,7 +515,7 @@ class OverlayService : Service() {
                     img.close()
                 }
             }
-            delay(120)
+            delay(40)
         }
         return null
     }
@@ -527,31 +559,41 @@ class OverlayService : Service() {
         return smaller > 0 && inter * 10 > smaller * 4
     }
 
-    private suspend fun recognizeAndTranslate(bmp: Bitmap, ox: Int, oy: Int): List<Item> {
+    // อ่านภาพทุกตัวพร้อมกัน แล้วแปลทุกกล่องพร้อมกัน แสดงทีละกล่องทันทีที่เสร็จ
+    private suspend fun recognizeAndShow(bmp: Bitmap, ox: Int, oy: Int): Int {
+        val myEpoch = epoch
         val image = InputImage.fromBitmap(bmp, 0)
         val multi = recognizers.size > 1
         val cands = ArrayList<Cand>()
-        for ((kind, rec) in recognizers) {
-            var result: Text? = null
-            try {
-                result = rec.process(image).await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // ข้ามตัวอ่านที่ล้มเหลว
+
+        coroutineScope {
+            val jobs = recognizers.map { (kind, rec) ->
+                async {
+                    try {
+                        Pair(kind, rec.process(image).await())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
             }
-            if (result == null) continue
-            for (block in result.textBlocks) {
-                val b = block.boundingBox ?: continue
-                val box = Rect(b)
-                box.offset(ox, oy)
-                val text = block.text.replace("\n", " ").trim()
-                if (text.length < 2) continue
-                val score = scriptScore(kind, text)
-                if (multi && score < 0.3f) continue
-                cands.add(Cand(box, text, score))
+            for (j in jobs) {
+                val pair = j.await() ?: continue
+                val kind = pair.first
+                for (block in pair.second.textBlocks) {
+                    val b = block.boundingBox ?: continue
+                    val box = Rect(b)
+                    box.offset(ox, oy)
+                    val text = block.text.replace("\n", " ").trim()
+                    if (text.length < 2) continue
+                    val score = scriptScore(kind, text)
+                    if (multi && score < 0.3f) continue
+                    cands.add(Cand(box, text, score))
+                }
             }
         }
+        tOcr = SystemClock.elapsedRealtime()
 
         val sorted = cands.sortedWith(
             compareByDescending<Cand> { it.score }.thenByDescending { it.text.length }
@@ -565,27 +607,35 @@ class OverlayService : Service() {
             if (!clash) chosen.add(c)
         }
 
-        val items = ArrayList<Item>()
-        for (c in chosen) {
-            var tr: Tr? = null
-            try {
-                tr = translate(c.text)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // ข้ามข้อความที่แปลไม่ได้
+        var shown = 0
+        coroutineScope {
+            for (c in chosen.take(MAX_BOXES)) {
+                launch {
+                    var tr: Tr? = null
+                    try {
+                        tr = translate(c.text)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // ข้ามข้อความที่แปลไม่ได้
+                    }
+                    if (tr != null && myEpoch == epoch) {
+                        addBox(Item(c.box, c.text, tr.text, tr.src))
+                        shown++
+                    }
+                }
             }
-            if (tr == null) continue
-            items.add(Item(c.box, c.text, tr.text, tr.src))
         }
-        return items
+        return shown
     }
 
     private suspend fun translate(text: String): Tr? {
+        cache[text]?.let { return it }
+        if (skip.contains(text)) return null
         val code = langId.identifyLanguage(text).await()
-        if (code == "und") return null
-        val src = TranslateLanguage.fromLanguageTag(code) ?: return null
-        if (src == target) return null
+        if (code == "und") { skip.add(text); return null }
+        val src = TranslateLanguage.fromLanguageTag(code)
+        if (src == null || src == target) { skip.add(text); return null }
         val key = "$src>$target"
         val tr = translators.getOrPut(key) {
             Translation.getClient(
@@ -594,54 +644,58 @@ class OverlayService : Service() {
         }
         tr.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
         val out: String = tr.translate(text).await()
-        return Tr(out, src)
+        val result = Tr(out, src)
+        if (cache.size > 500) cache.clear()
+        cache[text] = result
+        return result
     }
 
     // ---------- แสดงคำแปล (แต่ละกล่องเป็นหน้าต่างของตัวเอง แตะได้เฉพาะในกล่อง) ----------
-    private fun showOverlay(items: List<Item>) {
-        removeOverlay()
+    private fun addBox(item: Item) {
+        if (overlayViews.size >= MAX_BOXES) return
         val textMax = Prefs.getInt(this, "textMax", 20).coerceIn(10, 40)
         val bg = Prefs.themeBg(this)
         val fg = Prefs.themeFg(this)
         val winAlpha = Prefs.getInt(this, "opacity", 80).coerceIn(40, 80) / 100f
-        val baseMs = Prefs.getInt(this, "seconds", 5).coerceIn(2, 15) * 1000L
 
-        var chars = 0
-        for (item in items.take(40)) {
-            val tv = TextView(this).apply {
-                text = item.translated
-                setTextColor(fg)
-                setBackgroundColor(bg)
-                setPadding(6, 2, 6, 2)
-                setAutoSizeTextTypeUniformWithConfiguration(8, textMax, 1, TypedValue.COMPLEX_UNIT_SP)
-                setOnClickListener { showPopup(item) }
-            }
-            val lp = WindowManager.LayoutParams(
-                item.box.width().coerceAtLeast(40), item.box.height().coerceAtLeast(30),
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = item.box.left
-                y = item.box.top
-                alpha = winAlpha
-                if (Build.VERSION.SDK_INT >= 28) {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-            }
-            try {
-                wm.addView(tv, lp)
-                overlayViews.add(tv)
-                chars += item.translated.length
-            } catch (e: Exception) {
-                // ข้ามกล่องที่แสดงไม่ได้
+        val tv = TextView(this).apply {
+            text = item.translated
+            setTextColor(fg)
+            setBackgroundColor(bg)
+            setPadding(6, 2, 6, 2)
+            setAutoSizeTextTypeUniformWithConfiguration(8, textMax, 1, TypedValue.COMPLEX_UNIT_SP)
+            setOnClickListener { showPopup(item) }
+        }
+        val lp = WindowManager.LayoutParams(
+            item.box.width().coerceAtLeast(40), item.box.height().coerceAtLeast(30),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = item.box.left
+            y = item.box.top
+            alpha = winAlpha
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        try {
+            wm.addView(tv, lp)
+            overlayViews.add(tv)
+            shownChars += item.translated.length
+        } catch (e: Exception) {
+            // ข้ามกล่องที่แสดงไม่ได้
+        }
+    }
 
-        val ms = (baseMs + chars * 70L).coerceAtMost(30000L)
+    private fun scheduleHide() {
+        if (overlayViews.isEmpty() || popup != null) return
+        hideRunnable?.let { handler.removeCallbacks(it) }
+        val baseMs = Prefs.getInt(this, "seconds", 5).coerceIn(2, 15) * 1000L
+        val ms = (baseMs + shownChars * 70L).coerceAtMost(30000L)
         val r = Runnable { removeOverlay() }
         hideRunnable = r
         handler.postDelayed(r, ms)
@@ -728,6 +782,7 @@ class OverlayService : Service() {
     }
 
     private fun removeOverlay() {
+        epoch++
         hideRunnable?.let { handler.removeCallbacks(it) }
         hideRunnable = null
         for (v in overlayViews) runCatching { wm.removeView(v) }
