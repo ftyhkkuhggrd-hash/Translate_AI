@@ -45,6 +45,7 @@ import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -160,6 +161,10 @@ class OverlayService : Service() {
     private var button: TextView? = null
     private var buttonParams: WindowManager.LayoutParams? = null
     private var buttonSize = 0
+    private var langButton: TextView? = null
+    private var langParams: WindowManager.LayoutParams? = null
+    private var langSize = 0
+    private var picker: View? = null
     private var spinner: ObjectAnimator? = null
 
     private val overlayViews = ArrayList<View>()
@@ -193,6 +198,10 @@ class OverlayService : Service() {
     private fun s(key: String): String = S.t(this, key)
 
     private fun sf(key: String, vararg a: Any): String = S.f(this, key, *a)
+
+    private fun s2(key: String): String = S2.t(this, key)
+
+    private fun sf2(key: String, vararg a: Any): String = S2.f(this, key, *a)
 
     private fun makeRecognizer(kind: String): TextRecognizer = when (kind) {
         "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
@@ -246,6 +255,7 @@ class OverlayService : Service() {
 
         setupCapture()
         showButton()
+        showLangButton()
         warmUp()
         return START_NOT_STICKY
     }
@@ -339,6 +349,7 @@ class OverlayService : Service() {
         if (oldW == screenW && oldH == screenH) return
         removeOverlay()
         removeSelection()
+        removePicker()
         try {
             val newReader = ImageReader.newInstance(screenW, screenH, PixelFormat.RGBA_8888, 2)
             display?.resize(screenW, screenH, screenDpi)
@@ -354,6 +365,13 @@ class OverlayService : Service() {
             lp.x = lp.x.coerceIn(0, (screenW - buttonSize).coerceAtLeast(0))
             lp.y = lp.y.coerceIn(0, (screenH - buttonSize).coerceAtLeast(0))
             runCatching { wm.updateViewLayout(b, lp) }
+        }
+        val lp2 = langParams
+        val b2 = langButton
+        if (lp2 != null && b2 != null) {
+            lp2.x = lp2.x.coerceIn(0, (screenW - langSize).coerceAtLeast(0))
+            lp2.y = lp2.y.coerceIn(0, (screenH - langSize).coerceAtLeast(0))
+            runCatching { wm.updateViewLayout(b2, lp2) }
         }
     }
 
@@ -426,6 +444,145 @@ class OverlayService : Service() {
         buttonParams = lp
     }
 
+    // ---------- ปุ่มสลับภาษาด่วน (แตะเพื่อเลือกภาษาปลายทางใหม่) ----------
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showLangButton() {
+        langSize = (36 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            text = target.uppercase(Locale.ROOT)
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#CC1F2937"))
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            langSize, langSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 400 + buttonSize + 16
+            alpha = 0.75f
+        }
+
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        tv.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y
+                    moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - downX).toInt()
+                    val dy = (e.rawY - downY).toInt()
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
+                    if (moved) {
+                        lp.x = (startX + dx).coerceIn(0, (screenW - langSize).coerceAtLeast(0))
+                        lp.y = (startY + dy).coerceIn(0, (screenH - langSize).coerceAtLeast(0))
+                        wm.updateViewLayout(tv, lp)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) showLangPicker()
+                }
+            }
+            true
+        }
+        wm.addView(tv, lp)
+        langButton = tv
+        langParams = lp
+    }
+
+    private fun showLangPicker() {
+        removePicker()
+        val d = resources.displayMetrics.density
+        val bg0 = Prefs.themeBg(this)
+        val bg = Color.argb(255, Color.red(bg0), Color.green(bg0), Color.blue(bg0))
+        val fg = Prefs.themeFg(this)
+        val p = (12 * d).toInt()
+
+        val list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        for (i in Langs.names.indices) {
+            val row = TextView(this)
+            row.text = (if (Langs.codes[i] == target) "✓ " else "") + Langs.names[i]
+            row.textSize = 18f
+            row.setTextColor(fg)
+            row.setPadding(p, (10 * d).toInt(), p, (10 * d).toInt())
+            val idx = i
+            row.setOnClickListener { chooseLang(idx) }
+            list.addView(row)
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(list)
+
+        val titleView = TextView(this)
+        titleView.text = s2("quick_lang_title")
+        titleView.textSize = 13f
+        titleView.setTextColor(fg)
+        titleView.alpha = 0.7f
+        titleView.setPadding(p, p / 2, p, p / 2)
+
+        val closeBtn = Button(this)
+        closeBtn.text = s("pop_close")
+        closeBtn.setOnClickListener { removePicker() }
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val bgd = GradientDrawable()
+        bgd.cornerRadius = 16 * d
+        bgd.setColor(bg)
+        box.background = bgd
+        box.setPadding(p, p, p, p)
+        box.addView(titleView)
+        box.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        box.addView(closeBtn)
+
+        val w = minOf((screenW * 0.8f).toInt(), (320 * d).toInt())
+        val h = (screenH * 0.75f).toInt()
+        val lp = WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.CENTER
+        try {
+            wm.addView(box, lp)
+            picker = box
+        } catch (e: Exception) {
+            toast(sf("popup_fail", e.message ?: ""))
+        }
+    }
+
+    private fun chooseLang(i: Int) {
+        target = Langs.codes[i]
+        Prefs.putInt(this, "target", i)
+        skip.clear()
+        langButton?.text = target.uppercase(Locale.ROOT)
+        removePicker()
+        toast(sf2("quick_lang_set", Langs.names[i]))
+    }
+
+    private fun removePicker() {
+        picker?.let { runCatching { wm.removeView(it) } }
+        picker = null
+    }
+
+    private fun setButtonsVisibility(v: Int) {
+        button?.visibility = v
+        langButton?.visibility = v
+    }
+
     private fun startSpin() {
         val b = button ?: return
         spinner?.cancel()
@@ -461,6 +618,7 @@ class OverlayService : Service() {
     private fun startSelection() {
         if (busy || selectView != null) return
         removeOverlay()
+        removePicker()
         val v = SelectView(this) { rect ->
             handler.post {
                 removeSelection()
@@ -498,13 +656,14 @@ class OverlayService : Service() {
         }
         busy = true
         removeOverlay()
+        removePicker()
         shownChars = 0
-        button?.visibility = View.INVISIBLE
+        setButtonsVisibility(View.INVISIBLE)
         handler.postDelayed({
             scope.launch {
                 try {
                     val full = grabFrame()
-                    button?.visibility = View.VISIBLE
+                    setButtonsVisibility(View.VISIBLE)
                     if (full == null) {
                         toast(s("grab_fail"))
                         return@launch
@@ -535,7 +694,7 @@ class OverlayService : Service() {
                     toast(sf("error_msg", e.message ?: ""))
                 } finally {
                     stopSpin()
-                    button?.visibility = View.VISIBLE
+                    setButtonsVisibility(View.VISIBLE)
                     History.flush(applicationContext)
                     scheduleHide()
                     busy = false
@@ -790,6 +949,13 @@ class OverlayService : Service() {
         zone(sf("pop_tr", target), item.translated, target)
 
         box.addView(Button(this).apply {
+            text = s2("pop_save")
+            setOnClickListener {
+                Cards.add(applicationContext, item.original, item.translated, item.srcLang, target)
+                toast(s2("saved_ok"))
+            }
+        })
+        box.addView(Button(this).apply {
             text = s("pop_edit")
             setOnClickListener { openEdit(item) }
         })
@@ -858,7 +1024,9 @@ class OverlayService : Service() {
         stopSpin()
         removeOverlay()
         removeSelection()
+        removePicker()
         button?.let { runCatching { wm.removeView(it) } }
+        langButton?.let { runCatching { wm.removeView(it) } }
         runCatching { tts?.shutdown() }
         History.flush(applicationContext)
         display?.release()
