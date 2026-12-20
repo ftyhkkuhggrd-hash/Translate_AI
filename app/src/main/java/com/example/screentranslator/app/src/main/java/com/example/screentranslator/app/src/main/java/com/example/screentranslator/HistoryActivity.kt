@@ -27,7 +27,7 @@ class HistoryActivity : ComponentActivity() {
         root.setPadding(pad, pad * 2, pad, pad)
 
         val title = TextView(this)
-        title.text = "ประวัติการแปล"
+        title.text = S.t(this, "hist_title")
         title.textSize = 24f
         root.addView(title)
 
@@ -38,7 +38,7 @@ class HistoryActivity : ComponentActivity() {
         root.addView(count)
 
         val search = EditText(this)
-        search.hint = "ค้นหา"
+        search.hint = S.t(this, "hist_search")
         search.setSingleLine(true)
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
@@ -60,7 +60,7 @@ class HistoryActivity : ComponentActivity() {
         root.addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val clear = Button(this)
-        clear.text = "ลบประวัติทั้งหมด"
+        clear.text = S.t(this, "btn_clear_all")
         clear.setOnClickListener { confirmClear() }
         root.addView(clear)
 
@@ -85,7 +85,7 @@ class HistoryActivity : ComponentActivity() {
             }
         }
         adapter?.notifyDataSetChanged()
-        countView?.text = "ทั้งหมด ${all.size} รายการ (แสดง ${shown.size}) แตะรายการเพื่อแก้คำแปล"
+        countView?.text = S.f(this, "hist_count", all.size, shown.size)
     }
 
     private fun showEdit(e: Entry) {
@@ -95,15 +95,15 @@ class HistoryActivity : ComponentActivity() {
         AlertDialog.Builder(this)
             .setTitle(e.text)
             .setView(input)
-            .setPositiveButton("บันทึก") { _, _ ->
+            .setPositiveButton(S.t(this, "btn_save")) { _, _ ->
                 val v = input.text.toString().trim()
                 if (v.isNotEmpty()) {
                     History.edit(this, e, v)
                     refresh()
                 }
             }
-            .setNegativeButton("ยกเลิก", null)
-            .setNeutralButton("ลบรายการ") { _, _ ->
+            .setNegativeButton(S.t(this, "btn_cancel"), null)
+            .setNeutralButton(S.t(this, "btn_delete_item")) { _, _ ->
                 History.delete(this, e)
                 refresh()
             }
@@ -112,13 +112,13 @@ class HistoryActivity : ComponentActivity() {
 
     private fun confirmClear() {
         AlertDialog.Builder(this)
-            .setTitle("ลบประวัติทั้งหมด?")
-            .setMessage("คำแปลที่คุณแก้ไว้จะถูกลบด้วย")
-            .setPositiveButton("ลบ") { _, _ ->
+            .setTitle(S.t(this, "clear_title"))
+            .setMessage(S.t(this, "clear_msg"))
+            .setPositiveButton(S.t(this, "btn_delete")) { _, _ ->
                 History.clear(this)
                 refresh()
             }
-            .setNegativeButton("ยกเลิก", null)
+            .setNegativeButton(S.t(this, "btn_cancel"), null)
             .show()
     }
 }
