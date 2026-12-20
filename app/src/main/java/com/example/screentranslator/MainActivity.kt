@@ -278,6 +278,10 @@ class MainActivity : ComponentActivity() {
             text = S.t(this@MainActivity, "btn_history")
             setOnClickListener { startActivity(Intent(this@MainActivity, HistoryActivity::class.java)) }
         })
+        root.addView(Button(this).apply {
+            text = S2.t(this@MainActivity, "btn_cards")
+            setOnClickListener { startActivity(Intent(this@MainActivity, CardsActivity::class.java)) }
+        })
 
         statusView = TextView(this).apply {
             textSize = 12f
