@@ -28,6 +28,10 @@
         </activity>
 
         <activity
+            android:name=".HistoryActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".CrashActivity"
             android:exported="false"
             android:process=":crash" />
