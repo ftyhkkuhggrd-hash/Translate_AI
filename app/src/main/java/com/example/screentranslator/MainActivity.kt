@@ -1,6 +1,7 @@
 package com.example.screentranslator
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -23,7 +24,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 
 class MainActivity : ComponentActivity() {
 
@@ -55,6 +59,7 @@ class MainActivity : ComponentActivity() {
     )
 
     private var preview: TextView? = null
+    private var statusView: TextView? = null
     private var projectionLauncher: ActivityResultLauncher<Intent>? = null
     private var notifLauncher: ActivityResultLauncher<String>? = null
 
@@ -125,6 +130,73 @@ class MainActivity : ComponentActivity() {
         root.addView(bar)
     }
 
+    private fun setStatus(s: String) {
+        statusView?.text = s
+    }
+
+    // ---------- โหลดโมเดลภาษาล่วงหน้า ----------
+    private fun showModelDialog() {
+        setStatus("กำลังเช็กโมเดลที่โหลดไว้แล้ว...")
+        RemoteModelManager.getInstance()
+            .getDownloadedModels(TranslateRemoteModel::class.java)
+            .addOnSuccessListener { models ->
+                val have = HashSet<String>()
+                for (m in models) have.add(m.language)
+                openModelDialog(have)
+            }
+            .addOnFailureListener {
+                openModelDialog(HashSet())
+            }
+    }
+
+    private fun openModelDialog(have: Set<String>) {
+        setStatus("")
+        val names = targets.keys.toList()
+        val codes = targets.values.toList()
+        val labels = Array(names.size) { i ->
+            if (codes[i] in have) names[i] + " ✓ (โหลดแล้ว)" else names[i]
+        }
+        val checked = BooleanArray(names.size)
+        AlertDialog.Builder(this)
+            .setTitle("เลือกภาษาที่จะโหลดไว้ใช้ออฟไลน์")
+            .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
+            .setPositiveButton("โหลด") { _, _ ->
+                val picked = ArrayList<String>()
+                for (i in codes.indices) if (checked[i]) picked.add(codes[i])
+                downloadModels(picked)
+            }
+            .setNegativeButton("ยกเลิก", null)
+            .show()
+    }
+
+    private fun downloadModels(langs: List<String>) {
+        if (langs.isEmpty()) {
+            Toast.makeText(this, "ยังไม่ได้เลือกภาษา", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val all = ArrayList<String>(langs)
+        if (!all.contains(TranslateLanguage.ENGLISH)) all.add(TranslateLanguage.ENGLISH)
+        val mgr = RemoteModelManager.getInstance()
+        var done = 0
+
+        fun next() {
+            if (done >= all.size) {
+                setStatus("โหลดโมเดลเสร็จแล้ว ใช้แปลออฟไลน์ได้")
+                return
+            }
+            setStatus("กำลังโหลดโมเดล ${done + 1}/${all.size} (ประมาณ 30 MB ต่อภาษา)...")
+            mgr.download(TranslateRemoteModel.Builder(all[done]).build(), DownloadConditions.Builder().build())
+                .addOnSuccessListener {
+                    done++
+                    next()
+                }
+                .addOnFailureListener { e ->
+                    setStatus("โหลดไม่สำเร็จ (${e.message}) ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่")
+                }
+        }
+        next()
+    }
+
     private fun buildUi() {
         projectionLauncher =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -189,8 +261,23 @@ class MainActivity : ComponentActivity() {
             text = "หยุด"
             setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
         })
+        root.addView(Button(this).apply {
+            text = "โหลดโมเดลภาษาล่วงหน้า (ใช้ออฟไลน์)"
+            setOnClickListener { showModelDialog() }
+        })
+        root.addView(Button(this).apply {
+            text = "ประวัติการแปล / แก้คำแปล"
+            setOnClickListener { startActivity(Intent(this@MainActivity, HistoryActivity::class.java)) }
+        })
+
+        statusView = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, pad / 2, 0, 0)
+        }
+        root.addView(statusView)
+
         root.addView(TextView(this).apply {
-            text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้ ค่าที่ตั้งจะถูกจำไว้อัตโนมัติ"
+            text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้ ค่าที่ตั้งและประวัติการแปลถูกจำไว้ในเครื่อง แตะปุ่มลอย 🌐 เพื่อแปลทั้งจอ กดค้างเพื่อเลือกกรอบ"
             textSize = 12f
             setPadding(0, pad, 0, 0)
         })
