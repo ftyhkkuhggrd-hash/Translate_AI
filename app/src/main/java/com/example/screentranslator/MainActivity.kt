@@ -31,32 +31,21 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel
 
 class MainActivity : ComponentActivity() {
 
-    private val targets = linkedMapOf(
-        "ไทย" to TranslateLanguage.THAI,
-        "อังกฤษ" to TranslateLanguage.ENGLISH,
-        "ญี่ปุ่น" to TranslateLanguage.JAPANESE,
-        "เกาหลี" to TranslateLanguage.KOREAN,
-        "จีน" to TranslateLanguage.CHINESE,
-        "ฝรั่งเศส" to TranslateLanguage.FRENCH,
-        "เยอรมัน" to TranslateLanguage.GERMAN,
-        "สเปน" to TranslateLanguage.SPANISH,
-        "อิตาลี" to TranslateLanguage.ITALIAN,
-        "โปรตุเกส" to TranslateLanguage.PORTUGUESE,
-        "รัสเซีย" to TranslateLanguage.RUSSIAN,
-        "อาหรับ" to TranslateLanguage.ARABIC,
-        "ฮินดี" to TranslateLanguage.HINDI,
-        "เวียดนาม" to TranslateLanguage.VIETNAMESE,
-        "อินโดนีเซีย" to TranslateLanguage.INDONESIAN,
-        "ตุรกี" to TranslateLanguage.TURKISH
+    // ชื่อภาษาแสดงเป็นชื่อของภาษานั้นเอง ทุกคนอ่านออก
+    private val targetNames = listOf(
+        "ไทย", "English", "日本語", "한국어", "中文", "Français", "Deutsch", "Español",
+        "Italiano", "Português", "Русский", "العربية", "हिन्दी", "Tiếng Việt", "Bahasa Indonesia", "Türkçe"
     )
-
-    private val scripts = linkedMapOf(
-        "ทั้งหมด (All)" to "all",
-        "ละติน (อังกฤษ ฝรั่งเศส สเปน ฯลฯ)" to "latin",
-        "จีน" to "chinese",
-        "ญี่ปุ่น" to "japanese",
-        "เกาหลี" to "korean"
+    private val targetCodes = listOf(
+        TranslateLanguage.THAI, TranslateLanguage.ENGLISH, TranslateLanguage.JAPANESE,
+        TranslateLanguage.KOREAN, TranslateLanguage.CHINESE, TranslateLanguage.FRENCH,
+        TranslateLanguage.GERMAN, TranslateLanguage.SPANISH, TranslateLanguage.ITALIAN,
+        TranslateLanguage.PORTUGUESE, TranslateLanguage.RUSSIAN, TranslateLanguage.ARABIC,
+        TranslateLanguage.HINDI, TranslateLanguage.VIETNAMESE, TranslateLanguage.INDONESIAN,
+        TranslateLanguage.TURKISH
     )
+    private val scriptKeys = listOf("script_all", "script_latin", "script_zh", "script_ja", "script_ko")
+    private val scriptVals = listOf("all", "latin", "chinese", "japanese", "korean")
 
     private var preview: TextView? = null
     private var statusView: TextView? = null
@@ -74,7 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showError(t: Throwable) {
         val tv = TextView(this).apply {
-            text = "เกิดข้อผิดพลาด:\n" + Log.getStackTraceString(t)
+            text = S.t(this@MainActivity, "err_title") + "\n" + Log.getStackTraceString(t)
             textSize = 12f
             setTextIsSelectable(true)
             setPadding(30, 90, 30, 30)
@@ -98,6 +87,24 @@ class MainActivity : ComponentActivity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 Prefs.putInt(this@MainActivity, key, pos)
                 updatePreview()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        return sp
+    }
+
+    // เลือกภาษาของแอป เปลี่ยนแล้วสร้างหน้าใหม่ทันที
+    private fun makeUiLangSpinner(): Spinner {
+        val sp = Spinner(this)
+        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, S.LANG_NAMES)
+        sp.setSelection(S.lang(this))
+        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos != S.lang(this@MainActivity)) {
+                    Prefs.putInt(this@MainActivity, "uiLang", pos)
+                    recreate()
+                }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -136,7 +143,7 @@ class MainActivity : ComponentActivity() {
 
     // ---------- โหลดโมเดลภาษาล่วงหน้า ----------
     private fun showModelDialog() {
-        setStatus("กำลังเช็กโมเดลที่โหลดไว้แล้ว...")
+        setStatus(S.t(this, "model_checking"))
         RemoteModelManager.getInstance()
             .getDownloadedModels(TranslateRemoteModel::class.java)
             .addOnSuccessListener { models ->
@@ -151,27 +158,25 @@ class MainActivity : ComponentActivity() {
 
     private fun openModelDialog(have: Set<String>) {
         setStatus("")
-        val names = targets.keys.toList()
-        val codes = targets.values.toList()
-        val labels = Array(names.size) { i ->
-            if (codes[i] in have) names[i] + " ✓ (โหลดแล้ว)" else names[i]
+        val labels = Array(targetNames.size) { i ->
+            if (targetCodes[i] in have) targetNames[i] + S.t(this, "model_have") else targetNames[i]
         }
-        val checked = BooleanArray(names.size)
+        val checked = BooleanArray(targetNames.size)
         AlertDialog.Builder(this)
-            .setTitle("เลือกภาษาที่จะโหลดไว้ใช้ออฟไลน์")
+            .setTitle(S.t(this, "model_title"))
             .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
-            .setPositiveButton("โหลด") { _, _ ->
+            .setPositiveButton(S.t(this, "btn_download")) { _, _ ->
                 val picked = ArrayList<String>()
-                for (i in codes.indices) if (checked[i]) picked.add(codes[i])
+                for (i in targetCodes.indices) if (checked[i]) picked.add(targetCodes[i])
                 downloadModels(picked)
             }
-            .setNegativeButton("ยกเลิก", null)
+            .setNegativeButton(S.t(this, "btn_cancel"), null)
             .show()
     }
 
     private fun downloadModels(langs: List<String>) {
         if (langs.isEmpty()) {
-            Toast.makeText(this, "ยังไม่ได้เลือกภาษา", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, S.t(this, "model_none"), Toast.LENGTH_SHORT).show()
             return
         }
         val all = ArrayList<String>(langs)
@@ -181,17 +186,17 @@ class MainActivity : ComponentActivity() {
 
         fun next() {
             if (done >= all.size) {
-                setStatus("โหลดโมเดลเสร็จแล้ว ใช้แปลออฟไลน์ได้")
+                setStatus(S.t(this, "model_done"))
                 return
             }
-            setStatus("กำลังโหลดโมเดล ${done + 1}/${all.size} (ประมาณ 30 MB ต่อภาษา)...")
+            setStatus(S.f(this, "model_progress", done + 1, all.size))
             mgr.download(TranslateRemoteModel.Builder(all[done]).build(), DownloadConditions.Builder().build())
                 .addOnSuccessListener {
                     done++
                     next()
                 }
                 .addOnFailureListener { e ->
-                    setStatus("โหลดไม่สำเร็จ (${e.message}) ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่")
+                    setStatus(S.f(this, "model_fail", e.message ?: ""))
                 }
         }
         next()
@@ -202,16 +207,16 @@ class MainActivity : ComponentActivity() {
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                 val data = r.data
                 if (r.resultCode == RESULT_OK && data != null) {
-                    val tIdx = Prefs.getInt(this, "target", 0).coerceIn(0, targets.size - 1)
-                    val sIdx = Prefs.getInt(this, "script", 0).coerceIn(0, scripts.size - 1)
+                    val tIdx = Prefs.getInt(this, "target", 0).coerceIn(0, targetCodes.size - 1)
+                    val sIdx = Prefs.getInt(this, "script", 0).coerceIn(0, scriptVals.size - 1)
                     val i = Intent(this, OverlayService::class.java).apply {
                         putExtra(OverlayService.EXTRA_CODE, r.resultCode)
                         putExtra(OverlayService.EXTRA_DATA, data)
-                        putExtra(OverlayService.EXTRA_TARGET, targets.values.elementAt(tIdx))
-                        putExtra(OverlayService.EXTRA_SCRIPT, scripts.values.elementAt(sIdx))
+                        putExtra(OverlayService.EXTRA_TARGET, targetCodes[tIdx])
+                        putExtra(OverlayService.EXTRA_SCRIPT, scriptVals[sIdx])
                     }
                     startForegroundService(i)
-                    Toast.makeText(this, "เริ่มแล้ว ไปเปิดแอปที่ต้องการแล้วแตะปุ่ม 🌐", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, S.t(this, "started"), Toast.LENGTH_LONG).show()
                     moveTaskToBack(true)
                 }
             }
@@ -230,43 +235,47 @@ class MainActivity : ComponentActivity() {
             setPadding(0, pad / 2, 0, 4)
         }
 
-        root.addView(TextView(this).apply { text = "แปลหน้าจอ"; textSize = 26f })
+        root.addView(TextView(this).apply { text = S.t(this@MainActivity, "app_title"); textSize = 26f })
 
-        root.addView(label("แปลเป็นภาษา"))
-        root.addView(makeSpinner(targets.keys.toList(), "target"))
+        root.addView(label(S.t(this, "ui_lang")))
+        root.addView(makeUiLangSpinner())
 
-        root.addView(label("ภาษาของข้อความบนหน้าจอ (ที่ให้แอปอ่าน)"))
-        root.addView(makeSpinner(scripts.keys.toList(), "script"))
+        root.addView(label(S.t(this, "target")))
+        root.addView(makeSpinner(targetNames, "target"))
 
-        root.addView(label("ธีมสีกล่องคำแปล"))
-        root.addView(makeSpinner(Prefs.THEME_NAMES, "theme"))
+        root.addView(label(S.t(this, "source")))
+        root.addView(makeSpinner(scriptKeys.map { S.t(this, it) }, "script"))
 
-        addSeek(root, "ขนาดตัวอักษรสูงสุด", 10, 40, "textMax", 20, " sp")
-        addSeek(root, "ความทึบของกล่องคำแปล", 40, 80, "opacity", 80, "%")
-        addSeek(root, "เวลาที่คำแปลค้างบนจอ", 2, 15, "seconds", 5, " วินาที")
+        root.addView(label(S.t(this, "theme")))
+        root.addView(makeSpinner((0..4).map { S.t(this, "theme$it") }, "theme"))
 
-        root.addView(label("ตัวอย่าง"))
+        val unitSec = " " + S.t(this, "unit_sec")
+        addSeek(root, S.t(this, "textmax"), 10, 40, "textMax", 20, " sp")
+        addSeek(root, S.t(this, "opacity"), 40, 80, "opacity", 80, "%")
+        addSeek(root, S.t(this, "seconds"), 2, 15, "seconds", 5, unitSec)
+
+        root.addView(label(S.t(this, "preview")))
         preview = TextView(this).apply {
-            text = "ตัวอย่างคำแปล: สวัสดี (Hello)"
+            text = S.t(this@MainActivity, "preview_text")
             setPadding(16, 12, 16, 12)
         }
         root.addView(preview)
         updatePreview()
 
         root.addView(Button(this).apply {
-            text = "เริ่มใช้งาน"
+            text = S.t(this@MainActivity, "btn_start")
             setOnClickListener { try { start() } catch (t: Throwable) { showError(t) } }
         })
         root.addView(Button(this).apply {
-            text = "หยุด"
+            text = S.t(this@MainActivity, "btn_stop")
             setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
         })
         root.addView(Button(this).apply {
-            text = "โหลดโมเดลภาษาล่วงหน้า (ใช้ออฟไลน์)"
+            text = S.t(this@MainActivity, "btn_models")
             setOnClickListener { showModelDialog() }
         })
         root.addView(Button(this).apply {
-            text = "ประวัติการแปล / แก้คำแปล"
+            text = S.t(this@MainActivity, "btn_history")
             setOnClickListener { startActivity(Intent(this@MainActivity, HistoryActivity::class.java)) }
         })
 
@@ -277,7 +286,7 @@ class MainActivity : ComponentActivity() {
         root.addView(statusView)
 
         root.addView(TextView(this).apply {
-            text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้ ค่าที่ตั้งและประวัติการแปลถูกจำไว้ในเครื่อง แตะปุ่มลอย 🌐 เพื่อแปลทั้งจอ กดค้างเพื่อเลือกกรอบ"
+            text = S.t(this@MainActivity, "note")
             textSize = 12f
             setPadding(0, pad, 0, 0)
         })
@@ -287,7 +296,7 @@ class MainActivity : ComponentActivity() {
 
     private fun start() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "อนุญาตให้แสดงทับแอปอื่นก่อน แล้วกลับมากดเริ่มอีกครั้ง", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, S.t(this, "need_overlay"), Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
