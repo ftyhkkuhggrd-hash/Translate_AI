@@ -9,7 +9,6 @@
 
     <application
         android:name=".CrashApp"
-        android:icon="@drawable/ic_launcher"
         android:label="แปลหน้าจอ"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
