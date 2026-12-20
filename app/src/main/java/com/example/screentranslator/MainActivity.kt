@@ -9,10 +9,14 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.util.TypedValue
+import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -43,14 +47,14 @@ class MainActivity : ComponentActivity() {
     )
 
     private val scripts = linkedMapOf(
+        "ทั้งหมด (All)" to "all",
         "ละติน (อังกฤษ ฝรั่งเศส สเปน ฯลฯ)" to "latin",
         "จีน" to "chinese",
         "ญี่ปุ่น" to "japanese",
         "เกาหลี" to "korean"
     )
 
-    private var targetSpinner: Spinner? = null
-    private var scriptSpinner: Spinner? = null
+    private var preview: TextView? = null
     private var projectionLauncher: ActivityResultLauncher<Intent>? = null
     private var notifLauncher: ActivityResultLauncher<String>? = null
 
@@ -73,16 +77,66 @@ class MainActivity : ComponentActivity() {
         setContentView(ScrollView(this).apply { addView(tv) })
     }
 
+    private fun updatePreview() {
+        val p = preview ?: return
+        p.setTextSize(TypedValue.COMPLEX_UNIT_SP, Prefs.getInt(this, "textMax", 20).coerceIn(10, 40).toFloat())
+        p.setTextColor(Prefs.themeFg(this))
+        p.setBackgroundColor(Prefs.themeBg(this))
+        p.alpha = Prefs.getInt(this, "opacity", 80).coerceIn(40, 80) / 100f
+    }
+
+    private fun makeSpinner(items: List<String>, key: String): Spinner {
+        val sp = Spinner(this)
+        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+        sp.setSelection(Prefs.getInt(this, key, 0).coerceIn(0, items.size - 1))
+        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                Prefs.putInt(this@MainActivity, key, pos)
+                updatePreview()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        return sp
+    }
+
+    private fun addSeek(root: LinearLayout, title: String, lo: Int, hi: Int, key: String, def: Int, unit: String) {
+        val value = Prefs.getInt(this, key, def).coerceIn(lo, hi)
+        val label = TextView(this)
+        label.textSize = 14f
+        label.setPadding(0, 24, 0, 4)
+        label.text = "$title: $value$unit"
+        root.addView(label)
+
+        val bar = SeekBar(this)
+        bar.max = hi - lo
+        bar.progress = value - lo
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                val v = lo + p
+                label.text = "$title: $v$unit"
+                Prefs.putInt(this@MainActivity, key, v)
+                updatePreview()
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        root.addView(bar)
+    }
+
     private fun buildUi() {
         projectionLauncher =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                 val data = r.data
                 if (r.resultCode == RESULT_OK && data != null) {
+                    val tIdx = Prefs.getInt(this, "target", 0).coerceIn(0, targets.size - 1)
+                    val sIdx = Prefs.getInt(this, "script", 0).coerceIn(0, scripts.size - 1)
                     val i = Intent(this, OverlayService::class.java).apply {
                         putExtra(OverlayService.EXTRA_CODE, r.resultCode)
                         putExtra(OverlayService.EXTRA_DATA, data)
-                        putExtra(OverlayService.EXTRA_TARGET, targets.values.elementAt(targetSpinner!!.selectedItemPosition))
-                        putExtra(OverlayService.EXTRA_SCRIPT, scripts.values.elementAt(scriptSpinner!!.selectedItemPosition))
+                        putExtra(OverlayService.EXTRA_TARGET, targets.values.elementAt(tIdx))
+                        putExtra(OverlayService.EXTRA_SCRIPT, scripts.values.elementAt(sIdx))
                     }
                     startForegroundService(i)
                     Toast.makeText(this, "เริ่มแล้ว ไปเปิดแอปที่ต้องการแล้วแตะปุ่ม 🌐", Toast.LENGTH_LONG).show()
@@ -98,20 +152,34 @@ class MainActivity : ComponentActivity() {
             setPadding(pad, pad * 2, pad, pad)
         }
 
-        fun label(t: String) = TextView(this).apply { text = t; textSize = 14f; setPadding(0, pad / 2, 0, 4) }
+        fun label(t: String) = TextView(this).apply {
+            text = t
+            textSize = 14f
+            setPadding(0, pad / 2, 0, 4)
+        }
 
         root.addView(TextView(this).apply { text = "แปลหน้าจอ"; textSize = 26f })
+
         root.addView(label("แปลเป็นภาษา"))
-        targetSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, targets.keys.toList())
-        }
-        root.addView(targetSpinner)
+        root.addView(makeSpinner(targets.keys.toList(), "target"))
 
         root.addView(label("ภาษาของข้อความบนหน้าจอ (ที่ให้แอปอ่าน)"))
-        scriptSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, scripts.keys.toList())
+        root.addView(makeSpinner(scripts.keys.toList(), "script"))
+
+        root.addView(label("ธีมสีกล่องคำแปล"))
+        root.addView(makeSpinner(Prefs.THEME_NAMES, "theme"))
+
+        addSeek(root, "ขนาดตัวอักษรสูงสุด", 10, 40, "textMax", 20, " sp")
+        addSeek(root, "ความทึบของกล่องคำแปล", 40, 80, "opacity", 80, "%")
+        addSeek(root, "เวลาที่คำแปลค้างบนจอ", 2, 15, "seconds", 5, " วินาที")
+
+        root.addView(label("ตัวอย่าง"))
+        preview = TextView(this).apply {
+            text = "ตัวอย่างคำแปล: สวัสดี (Hello)"
+            setPadding(16, 12, 16, 12)
         }
-        root.addView(scriptSpinner)
+        root.addView(preview)
+        updatePreview()
 
         root.addView(Button(this).apply {
             text = "เริ่มใช้งาน"
@@ -122,11 +190,12 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
         })
         root.addView(TextView(this).apply {
-            text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้"
+            text = "ครั้งแรกแอปจะดาวน์โหลดโมเดลภาษา (ต้องมีเน็ต) หลังจากนั้นแปลแบบออฟไลน์ได้ ค่าที่ตั้งจะถูกจำไว้อัตโนมัติ"
             textSize = 12f
             setPadding(0, pad, 0, 0)
         })
-        setContentView(root)
+
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     private fun start() {
