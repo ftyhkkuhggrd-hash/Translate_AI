@@ -50,8 +50,10 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -181,12 +183,16 @@ class OverlayService : Service() {
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
-            toast("แบตเตอรี่ต่ำ แอปแปลหน้าจอหยุดทำงานเพื่อประหยัดแบต")
+            toast(s("battery_low"))
             stopSelf()
         }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun s(key: String): String = S.t(this, key)
+
+    private fun sf(key: String, vararg a: Any): String = S.f(this, key, *a)
 
     private fun makeRecognizer(kind: String): TextRecognizer = when (kind) {
         "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
@@ -202,10 +208,10 @@ class OverlayService : Service() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "แปลหน้าจอ", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, s("app_title"), NotificationManager.IMPORTANCE_LOW))
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle("แปลหน้าจอกำลังทำงาน")
-            .setContentText("แตะปุ่มบนหน้าจอเพื่อแปล กดค้างเพื่อเลือกกรอบ")
+            .setContentTitle(s("notif_title"))
+            .setContentText(s("notif_text"))
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setOngoing(true)
             .build()
@@ -244,15 +250,54 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
-    // วอร์มอัปตัวอ่านภาพและตัวตรวจภาษา ให้การแปลครั้งแรกไม่สะดุด
+    // วอร์มอัป: ให้ตัวอ่านภาพอ่านข้อความจริง และโหลดโมเดลแปลที่ดาวน์โหลดไว้เข้าหน่วยความจำ
     private fun warmUp() {
         scope.launch {
             try {
-                val img = InputImage.fromBitmap(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888), 0)
-                for ((_, rec) in recognizers) {
-                    try { rec.process(img).await() } catch (e: Exception) { }
+                val bmp = Bitmap.createBitmap(360, 100, Bitmap.Config.ARGB_8888)
+                val cv = Canvas(bmp)
+                cv.drawColor(Color.WHITE)
+                val p = Paint()
+                p.color = Color.BLACK
+                p.textSize = 44f
+                p.isAntiAlias = true
+                cv.drawText("Hello world 123", 12f, 64f, p)
+                val img = InputImage.fromBitmap(bmp, 0)
+                coroutineScope {
+                    val jobs = recognizers.map { (_, rec) ->
+                        async {
+                            try { rec.process(img).await() } catch (e: Exception) { null }
+                        }
+                    }
+                    for (j in jobs) j.await()
                 }
                 try { langId.identifyLanguage("hello world").await() } catch (e: Exception) { }
+
+                val have = HashSet<String>()
+                try {
+                    val models = RemoteModelManager.getInstance()
+                        .getDownloadedModels(TranslateRemoteModel::class.java).await()
+                    for (m in models) have.add(m.language)
+                } catch (e: Exception) { }
+
+                if (have.contains(target)) {
+                    val order = listOf(
+                        TranslateLanguage.ENGLISH, TranslateLanguage.JAPANESE,
+                        TranslateLanguage.KOREAN, TranslateLanguage.CHINESE
+                    )
+                    for (src in order) {
+                        if (src == target || !have.contains(src)) continue
+                        try {
+                            val tr = translators.getOrPut("$src>$target") {
+                                Translation.getClient(
+                                    TranslatorOptions.Builder()
+                                        .setSourceLanguage(src).setTargetLanguage(target).build()
+                                )
+                            }
+                            tr.translate("hello").await()
+                        } catch (e: Exception) { }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -301,7 +346,7 @@ class OverlayService : Service() {
             reader?.close()
             reader = newReader
         } catch (e: Exception) {
-            toast("ปรับหน้าจอใหม่ไม่สำเร็จ: ${e.message}")
+            toast(sf("rotate_fail", e.message ?: ""))
         }
         val lp = buttonParams
         val b = button
@@ -419,15 +464,15 @@ class OverlayService : Service() {
         val v = SelectView(this) { rect ->
             handler.post {
                 removeSelection()
-                if (rect == null) toast("ยกเลิกการเลือกกรอบ") else translateScreen(rect)
+                if (rect == null) toast(s("region_cancel")) else translateScreen(rect)
             }
         }
         try {
             wm.addView(v, fullScreenParams())
             selectView = v
-            toast("ลากกรอบครอบข้อความที่ต้องการแปล")
+            toast(s("region_hint"))
         } catch (e: Exception) {
-            toast("เปิดโหมดเลือกกรอบไม่สำเร็จ: ${e.message}")
+            toast(sf("region_fail", e.message ?: ""))
         }
     }
 
@@ -447,7 +492,7 @@ class OverlayService : Service() {
         val tStart = SystemClock.elapsedRealtime()
         if (busy || tStart - lastDone < 500) return
         if (lowBattery()) {
-            toast("แบตเตอรี่ต่ำ แอปแปลหน้าจอหยุดทำงานเพื่อประหยัดแบต")
+            toast(s("battery_low"))
             stopSelf()
             return
         }
@@ -461,7 +506,7 @@ class OverlayService : Service() {
                     val full = grabFrame()
                     button?.visibility = View.VISIBLE
                     if (full == null) {
-                        toast("จับภาพหน้าจอไม่สำเร็จ ลองอีกครั้ง")
+                        toast(s("grab_fail"))
                         return@launch
                     }
                     var work = full
@@ -480,19 +525,14 @@ class OverlayService : Service() {
                     val shown = withTimeoutOrNull(60_000L) { recognizeAndShow(work, ox, oy) }
                     val end = SystemClock.elapsedRealtime()
                     when {
-                        shown == null -> toast("แปลนานเกินไป ยกเลิกแล้ว ลองอีกครั้ง (ครั้งแรกต้องมีเน็ตเพื่อโหลดโมเดลภาษา)")
-                        shown == 0 -> toast("ไม่พบข้อความที่ต้องแปล")
-                        else -> toast(
-                            String.format(
-                                Locale.US, "เสร็จใน %.1f วินาที (อ่านภาพ %.1f)",
-                                (end - tStart) / 1000.0, (tOcr - tStart) / 1000.0
-                            )
-                        )
+                        shown == null -> toast(s("timeout"))
+                        shown == 0 -> toast(s("none_found"))
+                        else -> toast(sf("done_in", (end - tStart) / 1000.0, (tOcr - tStart) / 1000.0))
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    toast("เกิดข้อผิดพลาด: ${e.message}")
+                    toast(sf("error_msg", e.message ?: ""))
                 } finally {
                     stopSpin()
                     button?.visibility = View.VISIBLE
@@ -741,20 +781,20 @@ class OverlayService : Service() {
                 setPadding(0, (4 * d).toInt(), 0, (4 * d).toInt())
             })
             box.addView(Button(this).apply {
-                this.text = "🔊 ฟัง"
+                this.text = s("pop_listen")
                 setOnClickListener { speak(text, lang) }
             })
         }
 
-        zone("ต้นฉบับ (${item.srcLang})", item.original, item.srcLang)
-        zone("คำแปล ($target)", item.translated, target)
+        zone(sf("pop_src", item.srcLang), item.original, item.srcLang)
+        zone(sf("pop_tr", target), item.translated, target)
 
         box.addView(Button(this).apply {
-            text = "✏️ แก้คำแปล (เปิดแอป)"
+            text = s("pop_edit")
             setOnClickListener { openEdit(item) }
         })
         box.addView(Button(this).apply {
-            text = "ปิด"
+            text = s("pop_close")
             setOnClickListener { removeOverlay() }
         })
 
@@ -769,7 +809,7 @@ class OverlayService : Service() {
             wm.addView(box, lp)
             popup = box
         } catch (e: Exception) {
-            toast("เปิดกล่องข้อความไม่สำเร็จ: ${e.message}")
+            toast(sf("popup_fail", e.message ?: ""))
         }
     }
 
@@ -782,19 +822,19 @@ class OverlayService : Service() {
             startActivity(i)
             removeOverlay()
         } catch (e: Exception) {
-            toast("เปิดหน้าแก้ไขไม่สำเร็จ: ${e.message}")
+            toast(sf("edit_fail", e.message ?: ""))
         }
     }
 
     private fun speak(text: String, langTag: String) {
         val t = tts
         if (t == null || !ttsReady) {
-            toast("เสียงอ่านยังไม่พร้อม ลองอีกครั้ง")
+            toast(s("tts_notready"))
             return
         }
         val res = t.setLanguage(Locale.forLanguageTag(langTag))
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            toast("เครื่องไม่มีเสียงอ่านภาษานี้ ติดตั้งได้ในตั้งค่าเสียงพูดของเครื่อง")
+            toast(s("tts_nolang"))
             return
         }
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tts")
@@ -811,7 +851,7 @@ class OverlayService : Service() {
         runCatching { tts?.stop() }
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(batteryReceiver) }
