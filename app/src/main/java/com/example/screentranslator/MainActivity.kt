@@ -282,6 +282,10 @@ class MainActivity : ComponentActivity() {
             text = S2.t(this@MainActivity, "btn_cards")
             setOnClickListener { startActivity(Intent(this@MainActivity, CardsActivity::class.java)) }
         })
+        root.addView(Button(this).apply {
+            text = S3.t(this@MainActivity, "btn_speech")
+            setOnClickListener { startActivity(Intent(this@MainActivity, SpeechActivity::class.java)) }
+        })
 
         statusView = TextView(this).apply {
             textSize = 12f
