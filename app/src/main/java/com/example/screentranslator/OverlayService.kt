@@ -36,7 +36,6 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Display
@@ -106,6 +105,18 @@ class OverlayService : Service() {
         val mergeable: Boolean
     )
     private class Fit(val w: Int, val h: Int, val x: Int, val y: Int, val sizePx: Float, val padH: Int, val padV: Int)
+
+    // พื้นที่เลื่อนที่จำกัดความสูงสูงสุด (ใช้ในกล่องคำแปลที่เด้งขึ้นมา)
+    private class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(ctx) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val parentH = View.MeasureSpec.getSize(heightMeasureSpec)
+            val cap = if (parentH > 0) minOf(parentH, maxH) else maxH
+            super.onMeasure(
+                widthMeasureSpec,
+                View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST)
+            )
+        }
+    }
 
     // หน้าจอลากกรอบเลือกบริเวณที่จะแปล
     private class SelectView(ctx: Context, private val onDone: (Rect?) -> Unit) : View(ctx) {
@@ -214,6 +225,12 @@ class OverlayService : Service() {
     private fun s2(key: String): String = S2.t(this, key)
 
     private fun sf2(key: String, vararg a: Any): String = S2.f(this, key, *a)
+
+    // ชื่อภาษาจากรหัส เช่น en -> English
+    private fun langName(code: String): String {
+        val i = Langs.codes.indexOf(code)
+        return if (i >= 0) Langs.names[i] else code.uppercase(Locale.ROOT)
+    }
 
     private fun makeRecognizer(kind: String): TextRecognizer = when (kind) {
         "chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
@@ -1130,7 +1147,7 @@ class OverlayService : Service() {
         handler.postDelayed(r, ms)
     }
 
-    // ---------- กล่องเด้งสองโซน: ต้นฉบับ / คำแปล พร้อมปุ่มออกเสียง ----------
+    // ---------- กล่องเด้งสองโซน: เลื่อนอ่านได้ ปุ่มตรึงอยู่ด้านล่าง รองรับแนวนอน ----------
     private fun showPopup(item: Item) {
         hideRunnable?.let { handler.removeCallbacks(it) }
         hideRunnable = null
@@ -1141,64 +1158,89 @@ class OverlayService : Service() {
         val bg0 = Prefs.themeBg(this)
         val bg = Color.argb(255, Color.red(bg0), Color.green(bg0), Color.blue(bg0))
         val fg = Prefs.themeFg(this)
+        val p = (14 * d).toInt()
+        val barH = (130 * d).toInt()
+        val maxScroll = ((screenH * 0.9f).toInt() - barH - 2 * p).coerceAtLeast((90 * d).toInt())
 
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = (16 * d).toInt()
-            setPadding(p, p, p, p)
-            background = GradientDrawable().apply {
-                cornerRadius = 16 * d
-                setColor(bg)
-            }
+        // ส่วนข้อความ (เลื่อนได้)
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+
+        fun zone(title: String, text: String) {
+            val tt = TextView(this)
+            tt.text = title
+            tt.textSize = 12f
+            tt.setTextColor(fg)
+            tt.alpha = 0.7f
+            content.addView(tt)
+            val body = TextView(this)
+            body.text = text
+            body.textSize = 18f
+            body.setTextColor(fg)
+            body.setPadding(0, (4 * d).toInt(), 0, (12 * d).toInt())
+            content.addView(body)
         }
 
-        fun zone(title: String, text: String, lang: String) {
-            box.addView(TextView(this).apply {
-                this.text = title
-                textSize = 12f
-                setTextColor(fg)
-                alpha = 0.7f
-            })
-            box.addView(TextView(this).apply {
-                this.text = text
-                textSize = 18f
-                setTextColor(fg)
-                maxLines = 8
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, (4 * d).toInt(), 0, (4 * d).toInt())
-            })
-            box.addView(Button(this).apply {
-                this.text = s("pop_listen")
-                setOnClickListener { speak(text, lang) }
-            })
+        zone(sf("pop_src", langName(item.srcLang)), item.original)
+        zone(sf("pop_tr", langName(target)), item.translated)
+
+        val scroll = MaxHeightScroll(this, maxScroll)
+        scroll.addView(content)
+
+        // ปุ่มด้านล่าง (ตรึงไว้ ไม่เลื่อนตามข้อความ)
+        fun smallBtn(label: String, onClick: () -> Unit): Button {
+            val b = Button(this)
+            b.text = label
+            b.textSize = 12f
+            b.minHeight = 0
+            b.minimumHeight = (40 * d).toInt()
+            b.setOnClickListener { onClick() }
+            return b
         }
 
-        zone(sf("pop_src", item.srcLang), item.original, item.srcLang)
-        zone(sf("pop_tr", target), item.translated, target)
+        fun weightLp() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
 
-        box.addView(Button(this).apply {
-            text = s2("pop_save")
-            setOnClickListener {
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        row1.addView(smallBtn("🔊 " + langName(item.srcLang)) { speak(item.original, item.srcLang) }, weightLp())
+        row1.addView(smallBtn("🔊 " + langName(target)) { speak(item.translated, target) }, weightLp())
+
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        row2.addView(
+            smallBtn(s2("pop_save")) {
                 Cards.add(applicationContext, item.original, item.translated, item.srcLang, target)
                 toast(s2("saved_ok"))
-            }
-        })
-        box.addView(Button(this).apply {
-            text = s("pop_edit")
-            setOnClickListener { openEdit(item) }
-        })
-        box.addView(Button(this).apply {
-            text = s("pop_close")
-            setOnClickListener { removeOverlay() }
-        })
+            },
+            weightLp()
+        )
+        row2.addView(smallBtn(s("pop_edit")) { openEdit(item) }, weightLp())
+        row2.addView(smallBtn(s("pop_close")) { removeOverlay() }, weightLp())
 
-        val w = minOf((screenW * 0.9f).toInt(), (460 * d).toInt())
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.VERTICAL
+        bar.addView(row1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        bar.addView(row2, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(p, p, p, p)
+        val bgd = GradientDrawable()
+        bgd.cornerRadius = 16 * d
+        bgd.setColor(bg)
+        box.background = bgd
+        box.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val maxWdp = if (screenW > screenH) 560 else 460
+        val w = minOf((screenW * 0.9f).toInt(), (maxWdp * d).toInt())
         val lp = WindowManager.LayoutParams(
             w, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.CENTER }
+        )
+        lp.gravity = Gravity.CENTER
         try {
             wm.addView(box, lp)
             popup = box
