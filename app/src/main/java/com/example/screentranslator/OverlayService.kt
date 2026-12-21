@@ -34,6 +34,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -59,6 +61,7 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -90,9 +93,19 @@ class OverlayService : Service() {
         private const val MAX_BOXES = 40
     }
 
-    private class Cand(val box: Rect, val text: String, val score: Float)
-    private class Item(val box: Rect, val original: String, val translated: String, val srcLang: String)
+    private class Cand(val box: Rect, val text: String, val score: Float, val kind: String, val lines: Int)
+    private class Item(val box: Rect, val original: String, val translated: String, val srcLang: String, val lines: Int)
     private class Tr(val text: String, val src: String)
+    private class Seg(val box: Rect, val text: String, val canMerge: Boolean)
+    private class Group(
+        val box: Rect,
+        var last: Rect,
+        var lastText: String,
+        val parts: ArrayList<String>,
+        var lines: Int,
+        val mergeable: Boolean
+    )
+    private class Fit(val w: Int, val h: Int, val x: Int, val y: Int, val sizePx: Float, val padH: Int, val padV: Int)
 
     // หน้าจอลากกรอบเลือกบริเวณที่จะแปล
     private class SelectView(ctx: Context, private val onDone: (Rect?) -> Unit) : View(ctx) {
@@ -180,7 +193,6 @@ class OverlayService : Service() {
     private var target = TranslateLanguage.THAI
     private var recognizers: List<Pair<String, TextRecognizer>> = emptyList()
     private val translators = HashMap<String, Translator>()
-    private val skip = HashSet<String>()
     private val langId by lazy { LanguageIdentification.getClient() }
 
     private var tts: TextToSpeech? = null
@@ -567,7 +579,6 @@ class OverlayService : Service() {
     private fun chooseLang(i: Int) {
         target = Langs.codes[i]
         Prefs.putInt(this, "target", i)
-        skip.clear()
         langButton?.text = target.uppercase(Locale.ROOT)
         removePicker()
         toast(sf2("quick_lang_set", Langs.names[i]))
@@ -758,6 +769,148 @@ class OverlayService : Service() {
         return smaller > 0 && inter * 10 > smaller * 4
     }
 
+    private fun hasKana(t: String): Boolean {
+        for (ch in t) {
+            if (ch.code in 0x3040..0x30FF) return true
+        }
+        return false
+    }
+
+    private fun hasHangul(t: String): Boolean {
+        for (ch in t) {
+            val c = ch.code
+            if (c in 0xAC00..0xD7AF || c in 0x1100..0x11FF || c in 0x3130..0x318F) return true
+        }
+        return false
+    }
+
+    private fun hasHan(t: String): Boolean {
+        for (ch in t) {
+            if (ch.code in 0x4E00..0x9FFF) return true
+        }
+        return false
+    }
+
+    // เลือกภาษาต้นทางของแต่ละกล่อง โดยดูจากตัวอักษรและภาษาของทั้งหน้าจอ
+    private fun pickSource(c: Cand, latinLang: String, screenJa: Boolean): String {
+        val t = c.text
+        if (hasHangul(t)) return TranslateLanguage.KOREAN
+        if (hasKana(t)) return TranslateLanguage.JAPANESE
+        if (hasHan(t)) {
+            if (recognizers.size > 1) {
+                return if (screenJa) TranslateLanguage.JAPANESE else TranslateLanguage.CHINESE
+            }
+            return if (c.kind == "japanese") TranslateLanguage.JAPANESE else TranslateLanguage.CHINESE
+        }
+        return latinLang
+    }
+
+    // ---------- แยกข้อความเป็นบรรทัด / ส่วน แล้วรวมเฉพาะที่เป็นย่อหน้าเดียวกัน ----------
+    private fun joinTexts(list: List<String>, kind: String): String {
+        val sep = if (kind == "chinese" || kind == "japanese") "" else " "
+        return list.joinToString(sep).trim()
+    }
+
+    private fun endsSentence(t: String): Boolean {
+        val c = t.trim().lastOrNull() ?: return true
+        return c == '.' || c == '!' || c == '?' || c == ':' || c == ';' || c == '…' ||
+            c == '。' || c == '！' || c == '？' || c == '：' || c == '」' || c == '”' || c == '"'
+    }
+
+    // แตกแต่ละบรรทัดเป็นส่วนๆ ถ้ามีช่องว่างกว้างคั่นกลาง (เช่นเมนูที่เรียงข้างกัน)
+    private fun collectSegs(result: Text, kind: String, ox: Int, oy: Int): List<Seg> {
+        val out = ArrayList<Seg>()
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+                val lb = line.boundingBox ?: continue
+                val lh = lb.height().coerceAtLeast(1)
+                val els = ArrayList<Text.Element>()
+                for (e in line.elements) {
+                    if (e.boundingBox != null) els.add(e)
+                }
+                els.sortBy { it.boundingBox!!.left }
+
+                val parts = ArrayList<Pair<Rect, String>>()
+                if (els.size >= 2) {
+                    var cur: Rect? = null
+                    val texts = ArrayList<String>()
+                    var prevRight = 0
+                    for (e in els) {
+                        val eb = e.boundingBox!!
+                        val c0 = cur
+                        if (c0 != null && eb.left - prevRight > lh * 1.2f) {
+                            parts.add(Pair(c0, joinTexts(texts, kind)))
+                            cur = null
+                            texts.clear()
+                        }
+                        val c1 = cur
+                        if (c1 == null) cur = Rect(eb) else c1.union(eb)
+                        texts.add(e.text)
+                        prevRight = maxOf(prevRight, eb.right)
+                    }
+                    val last = cur
+                    if (last != null) parts.add(Pair(last, joinTexts(texts, kind)))
+                }
+
+                if (parts.size >= 2) {
+                    for ((r, t) in parts) {
+                        val rr = Rect(r)
+                        rr.offset(ox, oy)
+                        out.add(Seg(rr, t, false))
+                    }
+                } else {
+                    val rr = Rect(lb)
+                    rr.offset(ox, oy)
+                    out.add(Seg(rr, line.text.trim(), true))
+                }
+            }
+        }
+        return out
+    }
+
+    // รวมบรรทัดที่ชิดกัน จัดแนวเดียวกัน ขนาดใกล้เคียงกัน และบรรทัดบนยังไม่จบประโยค
+    private fun mergeSegs(segs: List<Seg>): List<Group> {
+        val sorted = segs.sortedWith(compareBy<Seg>({ it.box.top }, { it.box.left }))
+        val groups = ArrayList<Group>()
+        for (sg in sorted) {
+            var host: Group? = null
+            if (sg.canMerge) {
+                var bestGap = Int.MAX_VALUE
+                for (g in groups) {
+                    if (!g.mergeable) continue
+                    val a = g.last
+                    val h1 = a.height().coerceAtLeast(1)
+                    val h2 = sg.box.height().coerceAtLeast(1)
+                    val small = minOf(h1, h2)
+                    val big = maxOf(h1, h2)
+                    if (big > small * 1.4f) continue
+                    val gap = sg.box.top - a.bottom
+                    if (gap < -(small / 2) || gap > small * 0.6f) continue
+                    val leftOk = Math.abs(sg.box.left - a.left) <= small * 0.8f
+                    val centerOk = Math.abs(sg.box.centerX() - a.centerX()) <= small * 0.8f
+                    if (!leftOk && !centerOk) continue
+                    if (endsSentence(g.lastText)) continue
+                    if (gap < bestGap) {
+                        bestGap = gap
+                        host = g
+                    }
+                }
+            }
+            if (host != null) {
+                host.parts.add(sg.text)
+                host.box.union(sg.box)
+                host.last = sg.box
+                host.lastText = sg.text
+                host.lines++
+            } else {
+                val parts = ArrayList<String>()
+                parts.add(sg.text)
+                groups.add(Group(Rect(sg.box), sg.box, sg.text, parts, 1, sg.canMerge))
+            }
+        }
+        return groups
+    }
+
     // อ่านภาพทุกตัวพร้อมกัน แล้วแปลทุกกล่องพร้อมกัน แสดงทีละกล่องทันทีที่เสร็จ
     private suspend fun recognizeAndShow(bmp: Bitmap, ox: Int, oy: Int): Int {
         val myEpoch = epoch
@@ -780,15 +933,14 @@ class OverlayService : Service() {
             for (j in jobs) {
                 val pair = j.await() ?: continue
                 val kind = pair.first
-                for (block in pair.second.textBlocks) {
-                    val b = block.boundingBox ?: continue
-                    val box = Rect(b)
-                    box.offset(ox, oy)
-                    val text = block.text.replace("\n", " ").trim()
+                val segs = collectSegs(pair.second, kind, ox, oy)
+                for (g in mergeSegs(segs)) {
+                    val text = joinTexts(g.parts, kind)
                     if (text.length < 2) continue
+                    if (text.none { it.isLetter() }) continue
                     val score = scriptScore(kind, text)
                     if (multi && score < 0.3f) continue
-                    cands.add(Cand(box, text, score))
+                    cands.add(Cand(Rect(g.box), text, score, kind, g.lines))
                 }
             }
         }
@@ -806,20 +958,58 @@ class OverlayService : Service() {
             if (!clash) chosen.add(c)
         }
 
+        // ตัดสินภาษาต้นทางจากทั้งหน้าจอ (แม่นกว่าเดาทีละคำสั้นๆ)
+        var anyKana = false
+        for (c in chosen) {
+            if (hasKana(c.text)) { anyKana = true; break }
+        }
+        var detected = TranslateLanguage.ENGLISH
+        val latinJoined = chosen.filter { it.kind == "latin" }.joinToString(". ") { it.text }.take(800)
+        if (latinJoined.length >= 6) {
+            try {
+                val code = langId.identifyLanguage(latinJoined).await()
+                if (code != "und") {
+                    val l = TranslateLanguage.fromLanguageTag(code)
+                    if (l != null) detected = l
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // ใช้ค่าเริ่มต้นเป็นอังกฤษ
+            }
+        }
+        val screenLatin: String = detected
+        val screenJa: Boolean = anyKana
+
         var shown = 0
         coroutineScope {
             for (c in chosen.take(MAX_BOXES)) {
                 launch {
+                    var src = pickSource(c, screenLatin, screenJa)
+                    // ข้อความยาว (เป็นประโยค) เดาภาษาของกล่องนั้นเองได้แม่นพอ
+                    if (c.kind == "latin" && c.text.length >= 25) {
+                        try {
+                            val code = langId.identifyLanguage(c.text).await()
+                            if (code != "und") {
+                                val l = TranslateLanguage.fromLanguageTag(code)
+                                if (l != null) src = l
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // ใช้ภาษาของทั้งหน้าจอ
+                        }
+                    }
                     var tr: Tr? = null
                     try {
-                        tr = translate(c.text)
+                        tr = translate(c.text, src)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         // ข้ามข้อความที่แปลไม่ได้
                     }
                     if (tr != null && myEpoch == epoch) {
-                        addBox(Item(c.box, c.text, tr.text, tr.src))
+                        addBox(Item(c.box, c.text, tr.text, tr.src, c.lines))
                         shown++
                     }
                 }
@@ -828,16 +1018,11 @@ class OverlayService : Service() {
         return shown
     }
 
-    private suspend fun translate(text: String): Tr? {
+    private suspend fun translate(text: String, src: String): Tr? {
+        if (src == target) return null
         val saved = History.get(applicationContext, target, text)
-        if (saved != null) return Tr(saved.translated, saved.src)
-        if (skip.contains(text)) return null
-        val code = langId.identifyLanguage(text).await()
-        val src = if (code == "und") null else TranslateLanguage.fromLanguageTag(code)
-        if (src == null || src == target) {
-            if (skip.size > 2000) skip.clear()
-            skip.add(text)
-            return null
+        if (saved != null && (saved.edited || saved.src == src)) {
+            return Tr(saved.translated, saved.src)
         }
         val key = "$src>$target"
         val tr = translators.getOrPut(key) {
@@ -851,24 +1036,67 @@ class OverlayService : Service() {
         return Tr(out, src)
     }
 
+    // ---------- คำนวณขนาดกล่องคำแปลให้เห็นครบ ไม่ถูกตัด ----------
+    private fun fitBox(item: Item): Fit {
+        val d = resources.displayMetrics.density
+        val textMaxPx = Prefs.getInt(this, "textMax", 20).coerceIn(10, 40) * d
+        val minPx = 10f * d
+        val padH = (6 * d).toInt()
+        val padV = (3 * d).toInt()
+        val minW = (56 * d).toInt()
+        val minH = (28 * d).toInt()
+        val lineH = item.box.height().toFloat() / item.lines.coerceAtLeast(1)
+        var size = (lineH * 0.62f).coerceIn(minPx, textMaxPx)
+        val baseW = item.box.width().coerceAtLeast(minW).coerceAtMost(screenW)
+        val maxGrowW = (baseW * 2.2f).toInt().coerceAtMost(screenW)
+        val targetH = (item.box.height() * 1.5f).toInt().coerceAtLeast(minH)
+        var w = baseW
+        var h = minH
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val text = item.translated
+        var tries = 0
+        while (tries < 40) {
+            paint.textSize = size
+            val layout = StaticLayout.Builder
+                .obtain(text, 0, text.length, paint, (w - 2 * padH).coerceAtLeast(20))
+                .build()
+            h = layout.height + 2 * padV
+            if (h <= targetH) break
+            if (w < maxGrowW) {
+                w = (w * 1.25f).toInt().coerceAtMost(maxGrowW)
+            } else if (size > minPx) {
+                size = (size - d).coerceAtLeast(minPx)
+            } else {
+                break
+            }
+            tries++
+        }
+        h = h.coerceAtLeast(minH).coerceAtMost((screenH * 0.7f).toInt())
+        w = w.coerceAtMost(screenW)
+        val x = if (item.box.left + w > screenW) (screenW - w).coerceAtLeast(0) else item.box.left
+        val y = if (item.box.top + h > screenH) (screenH - h).coerceAtLeast(0) else item.box.top
+        return Fit(w, h, x, y, size, padH, padV)
+    }
+
     // ---------- แสดงคำแปล (แต่ละกล่องเป็นหน้าต่างของตัวเอง แตะได้เฉพาะในกล่อง) ----------
     private fun addBox(item: Item) {
         if (overlayViews.size >= MAX_BOXES) return
-        val textMax = Prefs.getInt(this, "textMax", 20).coerceIn(10, 40)
         val bg = Prefs.themeBg(this)
         val fg = Prefs.themeFg(this)
         val winAlpha = Prefs.getInt(this, "opacity", 80).coerceIn(40, 80) / 100f
+        val fit = fitBox(item)
 
         val tv = TextView(this).apply {
             text = item.translated
             setTextColor(fg)
             setBackgroundColor(bg)
-            setPadding(6, 2, 6, 2)
-            setAutoSizeTextTypeUniformWithConfiguration(8, textMax, 1, TypedValue.COMPLEX_UNIT_SP)
+            gravity = Gravity.CENTER_VERTICAL
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, fit.sizePx)
+            setPadding(fit.padH, fit.padV, fit.padH, fit.padV)
             setOnClickListener { showPopup(item) }
         }
         val lp = WindowManager.LayoutParams(
-            item.box.width().coerceAtLeast(40), item.box.height().coerceAtLeast(30),
+            fit.w, fit.h,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -876,8 +1104,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = item.box.left
-            y = item.box.top
+            x = fit.x
+            y = fit.y
             alpha = winAlpha
             if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
