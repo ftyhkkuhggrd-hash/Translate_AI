@@ -202,6 +202,33 @@ class MainActivity : ComponentActivity() {
         next()
     }
 
+    // ---------- หน้าช่วยเหลือเมื่อเปิดสิทธิ์แสดงทับแอปอื่นไม่ได้ ----------
+    private fun showPermHelp() {
+        AlertDialog.Builder(this)
+            .setTitle(S4.t(this, "perm_title"))
+            .setMessage(S4.t(this, "perm_msg"))
+            .setPositiveButton(S4.t(this, "btn_open_overlay")) { _, _ -> openOverlaySettings() }
+            .setNeutralButton(S4.t(this, "btn_open_appinfo")) { _, _ -> openAppInfo() }
+            .setNegativeButton(S.t(this, "btn_cancel"), null)
+            .show()
+    }
+
+    private fun openOverlaySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            openAppInfo()
+        }
+    }
+
+    private fun openAppInfo() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun buildUi() {
         projectionLauncher =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -271,6 +298,10 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
         })
         root.addView(Button(this).apply {
+            text = S4.t(this@MainActivity, "btn_perm_help")
+            setOnClickListener { showPermHelp() }
+        })
+        root.addView(Button(this).apply {
             text = S.t(this@MainActivity, "btn_models")
             setOnClickListener { showModelDialog() }
         })
@@ -304,8 +335,7 @@ class MainActivity : ComponentActivity() {
 
     private fun start() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, S.t(this, "need_overlay"), Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            showPermHelp()
             return
         }
         if (Build.VERSION.SDK_INT >= 33) notifLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
