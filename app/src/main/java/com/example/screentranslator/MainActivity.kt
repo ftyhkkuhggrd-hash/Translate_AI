@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -11,14 +14,12 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -71,58 +72,39 @@ class MainActivity : ComponentActivity() {
         setContentView(ScrollView(this).apply { addView(tv) })
     }
 
+    private fun dialog(): AlertDialog.Builder =
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+
     private fun updatePreview() {
         val p = preview ?: return
         p.setTextSize(TypedValue.COMPLEX_UNIT_SP, Prefs.getInt(this, "textMax", 20).coerceIn(10, 40).toFloat())
         p.setTextColor(Prefs.themeFg(this))
-        p.setBackgroundColor(Prefs.themeBg(this))
+        p.background = Ui.rounded(this, Prefs.themeBg(this), 12f)
         p.alpha = Prefs.getInt(this, "opacity", 80).coerceIn(40, 80) / 100f
     }
 
-    private fun makeSpinner(items: List<String>, key: String): Spinner {
-        val sp = Spinner(this)
-        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
-        sp.setSelection(Prefs.getInt(this, key, 0).coerceIn(0, items.size - 1))
-        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                Prefs.putInt(this@MainActivity, key, pos)
-                updatePreview()
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+    // ช่องเลือกที่จำค่าไว้ใน Prefs
+    private fun prefSpinner(items: List<String>, key: String): View {
+        val sel = Prefs.getInt(this, key, 0).coerceIn(0, items.size - 1)
+        return Ui.spinnerBox(this, items, sel) { pos ->
+            Prefs.putInt(this, key, pos)
+            updatePreview()
         }
-        return sp
-    }
-
-    // เลือกภาษาของแอป เปลี่ยนแล้วสร้างหน้าใหม่ทันที
-    private fun makeUiLangSpinner(): Spinner {
-        val sp = Spinner(this)
-        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, S.LANG_NAMES)
-        sp.setSelection(S.lang(this))
-        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos != S.lang(this@MainActivity)) {
-                    Prefs.putInt(this@MainActivity, "uiLang", pos)
-                    recreate()
-                }
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-        return sp
     }
 
     private fun addSeek(root: LinearLayout, title: String, lo: Int, hi: Int, key: String, def: Int, unit: String) {
         val value = Prefs.getInt(this, key, def).coerceIn(lo, hi)
         val label = TextView(this)
         label.textSize = 14f
-        label.setPadding(0, 24, 0, 4)
+        label.setTextColor(Ui.TEXT)
+        label.setPadding(0, Ui.dp(this, 12f), 0, Ui.dp(this, 2f))
         label.text = "$title: $value$unit"
         root.addView(label)
 
         val bar = SeekBar(this)
         bar.max = hi - lo
         bar.progress = value - lo
+        Ui.styleSeek(bar)
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 val v = lo + p
@@ -162,7 +144,7 @@ class MainActivity : ComponentActivity() {
             if (targetCodes[i] in have) targetNames[i] + S.t(this, "model_have") else targetNames[i]
         }
         val checked = BooleanArray(targetNames.size)
-        AlertDialog.Builder(this)
+        dialog()
             .setTitle(S.t(this, "model_title"))
             .setMultiChoiceItems(labels, checked) { _, i, c -> checked[i] = c }
             .setPositiveButton(S.t(this, "btn_download")) { _, _ ->
@@ -204,7 +186,7 @@ class MainActivity : ComponentActivity() {
 
     // ---------- หน้าช่วยเหลือเมื่อเปิดสิทธิ์แสดงทับแอปอื่นไม่ได้ ----------
     private fun showPermHelp() {
-        AlertDialog.Builder(this)
+        dialog()
             .setTitle(S4.t(this, "perm_title"))
             .setMessage(S4.t(this, "perm_msg"))
             .setPositiveButton(S4.t(this, "btn_open_overlay")) { _, _ -> openOverlaySettings() }
@@ -230,6 +212,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildUi() {
+        Ui.styleWindow(this)
+
         projectionLauncher =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
                 val data = r.data
@@ -250,87 +234,135 @@ class MainActivity : ComponentActivity() {
         notifLauncher =
             registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad * 2, pad, pad)
-        }
+        val page = FrameLayout(this)
+        page.addView(
+            AuroraView(this),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
 
-        fun label(t: String) = TextView(this).apply {
-            text = t
-            textSize = 14f
-            setPadding(0, pad / 2, 0, 4)
-        }
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        content.setPadding(Ui.dp(this, 18f), Ui.dp(this, 30f), Ui.dp(this, 18f), Ui.dp(this, 28f))
 
-        root.addView(TextView(this).apply { text = S.t(this@MainActivity, "app_title"); textSize = 26f })
+        // ---- ส่วนหัว: ไอคอนกลม + ชื่อแอปไล่สี ----
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
 
-        root.addView(label(S.t(this, "ui_lang")))
-        root.addView(makeUiLangSpinner())
+        val hero = FrameLayout(this)
+        val heroBg = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0xFF7C3AED.toInt(), 0xFFC026D3.toInt())
+        )
+        heroBg.shape = GradientDrawable.OVAL
+        hero.background = heroBg
+        val heroText = TextView(this)
+        heroText.text = "A文"
+        heroText.textSize = 20f
+        heroText.typeface = Typeface.DEFAULT_BOLD
+        heroText.setTextColor(Color.WHITE)
+        heroText.gravity = Gravity.CENTER
+        hero.addView(
+            heroText,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        header.addView(hero, LinearLayout.LayoutParams(Ui.dp(this, 56f), Ui.dp(this, 56f)))
 
-        root.addView(label(S.t(this, "target")))
-        root.addView(makeSpinner(targetNames, "target"))
+        val title = Ui.gradientTitle(this, S.t(this, "app_title"), 26f)
+        title.setPadding(Ui.dp(this, 14f), 0, 0, 0)
+        header.addView(
+            title,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        val headerLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        headerLp.bottomMargin = Ui.dp(this, 18f)
+        content.addView(header, headerLp)
 
-        root.addView(label(S.t(this, "source")))
-        root.addView(makeSpinner(scriptKeys.map { S.t(this, it) }, "script"))
+        // ---- การ์ด 1: ภาษา ----
+        val c1 = Ui.card(this)
+        c1.addView(Ui.label(this, S.t(this, "ui_lang")))
+        c1.addView(Ui.spinnerBox(this, S.LANG_NAMES, S.lang(this)) { pos ->
+            if (pos != S.lang(this)) {
+                Prefs.putInt(this, "uiLang", pos)
+                recreate()
+            }
+        })
+        c1.addView(Ui.label(this, S.t(this, "target")))
+        c1.addView(prefSpinner(targetNames, "target"))
+        c1.addView(Ui.label(this, S.t(this, "source")))
+        c1.addView(prefSpinner(scriptKeys.map { S.t(this, it) }, "script"))
+        content.addView(c1, Ui.cardLp(this))
 
-        root.addView(label(S.t(this, "theme")))
-        root.addView(makeSpinner((0..4).map { S.t(this, "theme$it") }, "theme"))
-
+        // ---- การ์ด 2: หน้าตากล่องคำแปล ----
+        val c2 = Ui.card(this)
+        c2.addView(Ui.label(this, S.t(this, "theme")))
+        c2.addView(prefSpinner((0..4).map { S.t(this, "theme$it") }, "theme"))
         val unitSec = " " + S.t(this, "unit_sec")
-        addSeek(root, S.t(this, "textmax"), 10, 40, "textMax", 20, " sp")
-        addSeek(root, S.t(this, "opacity"), 40, 80, "opacity", 80, "%")
-        addSeek(root, S.t(this, "seconds"), 2, 15, "seconds", 5, unitSec)
-
-        root.addView(label(S.t(this, "preview")))
+        addSeek(c2, S.t(this, "textmax"), 10, 40, "textMax", 20, " sp")
+        addSeek(c2, S.t(this, "opacity"), 40, 80, "opacity", 80, "%")
+        addSeek(c2, S.t(this, "seconds"), 2, 15, "seconds", 5, unitSec)
+        c2.addView(Ui.label(this, S.t(this, "preview")))
         preview = TextView(this).apply {
             text = S.t(this@MainActivity, "preview_text")
-            setPadding(16, 12, 16, 12)
+            setPadding(Ui.dp(this@MainActivity, 14f), Ui.dp(this@MainActivity, 12f), Ui.dp(this@MainActivity, 14f), Ui.dp(this@MainActivity, 12f))
         }
-        root.addView(preview)
+        c2.addView(preview)
         updatePreview()
+        content.addView(c2, Ui.cardLp(this))
 
-        root.addView(Button(this).apply {
-            text = S.t(this@MainActivity, "btn_start")
-            setOnClickListener { try { start() } catch (t: Throwable) { showError(t) } }
+        // ---- การ์ด 3: ปุ่มใช้งานหลัก ----
+        val c3 = Ui.card(this)
+        c3.addView(Ui.primaryButton(this, S.t(this, "btn_start")) {
+            try { start() } catch (t: Throwable) { showError(t) }
         })
-        root.addView(Button(this).apply {
-            text = S.t(this@MainActivity, "btn_stop")
-            setOnClickListener { stopService(Intent(this@MainActivity, OverlayService::class.java)) }
-        })
-        root.addView(Button(this).apply {
-            text = S4.t(this@MainActivity, "btn_perm_help")
-            setOnClickListener { showPermHelp() }
-        })
-        root.addView(Button(this).apply {
-            text = S.t(this@MainActivity, "btn_models")
-            setOnClickListener { showModelDialog() }
-        })
-        root.addView(Button(this).apply {
-            text = S.t(this@MainActivity, "btn_history")
-            setOnClickListener { startActivity(Intent(this@MainActivity, HistoryActivity::class.java)) }
-        })
-        root.addView(Button(this).apply {
-            text = S2.t(this@MainActivity, "btn_cards")
-            setOnClickListener { startActivity(Intent(this@MainActivity, CardsActivity::class.java)) }
-        })
-        root.addView(Button(this).apply {
-            text = S3.t(this@MainActivity, "btn_speech")
-            setOnClickListener { startActivity(Intent(this@MainActivity, SpeechActivity::class.java)) }
-        })
+        c3.addView(Ui.ghostButton(this, S.t(this, "btn_stop"), true) {
+            stopService(Intent(this, OverlayService::class.java))
+        }, Ui.btnLp(this))
+        c3.addView(Ui.ghostButton(this, S4.t(this, "btn_perm_help"), false) {
+            showPermHelp()
+        }, Ui.btnLp(this))
+        content.addView(c3, Ui.cardLp(this))
 
-        statusView = TextView(this).apply {
-            textSize = 12f
-            setPadding(0, pad / 2, 0, 0)
-        }
-        root.addView(statusView)
+        // ---- การ์ด 4: เครื่องมือเสริม ----
+        val c4 = Ui.card(this)
+        c4.addView(Ui.ghostButton(this, S.t(this, "btn_models"), false) { showModelDialog() })
+        c4.addView(Ui.ghostButton(this, S.t(this, "btn_history"), false) {
+            startActivity(Intent(this, HistoryActivity::class.java))
+        }, Ui.btnLp(this))
+        c4.addView(Ui.ghostButton(this, S2.t(this, "btn_cards"), false) {
+            startActivity(Intent(this, CardsActivity::class.java))
+        }, Ui.btnLp(this))
+        c4.addView(Ui.ghostButton(this, S3.t(this, "btn_speech"), false) {
+            startActivity(Intent(this, SpeechActivity::class.java))
+        }, Ui.btnLp(this))
+        val st = TextView(this)
+        st.textSize = 12f
+        st.setTextColor(Ui.TEXT2)
+        st.setPadding(0, Ui.dp(this, 12f), 0, 0)
+        statusView = st
+        c4.addView(st)
+        content.addView(c4, Ui.cardLp(this))
 
-        root.addView(TextView(this).apply {
-            text = S.t(this@MainActivity, "note")
-            textSize = 12f
-            setPadding(0, pad, 0, 0)
-        })
+        // ---- ข้อความอธิบายท้ายหน้า ----
+        val note = TextView(this)
+        note.text = S.t(this, "note")
+        note.textSize = 12f
+        note.setTextColor(Ui.TEXT2)
+        note.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f), 0)
+        content.addView(note)
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        val scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.addView(content)
+        page.addView(
+            scroll,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        setContentView(page)
+
+        Ui.enter(listOf(header, c1, c2, c3, c4))
     }
 
     private fun start() {
