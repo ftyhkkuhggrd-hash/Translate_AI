@@ -71,6 +71,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -106,7 +107,7 @@ class OverlayService : Service() {
     )
     private class Fit(val w: Int, val h: Int, val x: Int, val y: Int, val sizePx: Float, val padH: Int, val padV: Int)
 
-    // พื้นที่เลื่อนที่จำกัดความสูงสูงสุด (ใช้ในกล่องคำแปลที่เด้งขึ้นมา)
+    // พื้นที่เลื่อนที่จำกัดความสูงสูงสุด
     private class MaxHeightScroll(ctx: Context, private val maxH: Int) : ScrollView(ctx) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val parentH = View.MeasureSpec.getSize(heightMeasureSpec)
@@ -188,6 +189,9 @@ class OverlayService : Service() {
     private var langButton: TextView? = null
     private var langParams: WindowManager.LayoutParams? = null
     private var langSize = 0
+    private var autoBtn: TextView? = null
+    private var autoParams: WindowManager.LayoutParams? = null
+    private var autoSize = 0
     private var picker: View? = null
     private var spinner: ObjectAnimator? = null
 
@@ -200,6 +204,19 @@ class OverlayService : Service() {
     private var tOcr = 0L
     private var busy = false
     private var lastDone = 0L
+
+    // โหมดอ่านบทสนทนาอัตโนมัติ
+    private var autoJob: Job? = null
+    private var autoRegion: Rect? = null
+    private var autoPanel: View? = null
+    private var autoPanelParams: WindowManager.LayoutParams? = null
+    private var autoPanelH = 0
+    private var autoSpeak = true
+    private var lastAutoSpeech = ""
+    private var panelPosSet = false
+    private var panelX = 0
+    private var panelY = 0
+    private var lastTtsWarn = 0L
 
     private var target = TranslateLanguage.THAI
     private var recognizers: List<Pair<String, TextRecognizer>> = emptyList()
@@ -225,6 +242,8 @@ class OverlayService : Service() {
     private fun s2(key: String): String = S2.t(this, key)
 
     private fun sf2(key: String, vararg a: Any): String = S2.f(this, key, *a)
+
+    private fun s5(key: String): String = S5.t(this, key)
 
     // ชื่อภาษาจากรหัส เช่น en -> English
     private fun langName(code: String): String {
@@ -285,6 +304,7 @@ class OverlayService : Service() {
         setupCapture()
         showButton()
         showLangButton()
+        showAutoButton()
         warmUp()
         return START_NOT_STICKY
     }
@@ -376,6 +396,8 @@ class OverlayService : Service() {
         val oldH = screenH
         readScreenSize()
         if (oldW == screenW && oldH == screenH) return
+        val wasAuto = autoJob != null
+        stopAuto()
         removeOverlay()
         removeSelection()
         removePicker()
@@ -401,6 +423,17 @@ class OverlayService : Service() {
             lp2.x = lp2.x.coerceIn(0, (screenW - langSize).coerceAtLeast(0))
             lp2.y = lp2.y.coerceIn(0, (screenH - langSize).coerceAtLeast(0))
             runCatching { wm.updateViewLayout(b2, lp2) }
+        }
+        val lp3 = autoParams
+        val b3 = autoBtn
+        if (lp3 != null && b3 != null) {
+            lp3.x = lp3.x.coerceIn(0, (screenW - autoSize).coerceAtLeast(0))
+            lp3.y = lp3.y.coerceIn(0, (screenH - autoSize).coerceAtLeast(0))
+            runCatching { wm.updateViewLayout(b3, lp3) }
+        }
+        if (wasAuto) {
+            val r = loadRegion()
+            if (r != null) startAuto(r)
         }
     }
 
@@ -437,7 +470,7 @@ class OverlayService : Service() {
         var longFired = false
         val longRun = Runnable {
             longFired = true
-            startSelection()
+            startSelection(false)
         }
         tv.setOnTouchListener { _, e ->
             when (e.action) {
@@ -531,6 +564,85 @@ class OverlayService : Service() {
         langParams = lp
     }
 
+    // ---------- ปุ่มโหมดอ่านบทสนทนาอัตโนมัติ (แตะ = เริ่ม/หยุด, กดค้าง = เลือกกรอบใหม่) ----------
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showAutoButton() {
+        autoSize = (40 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            text = "▶"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#CC1F2937"))
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            autoSize, autoSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 22
+            y = 400 + buttonSize + 16 + langSize + 16
+            alpha = 0.85f
+        }
+
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        var longFired = false
+        val longRun = Runnable {
+            longFired = true
+            startSelection(true)
+        }
+        tv.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y
+                    moved = false
+                    longFired = false
+                    handler.postDelayed(longRun, 500)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - downX).toInt()
+                    val dy = (e.rawY - downY).toInt()
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+                        moved = true
+                        handler.removeCallbacks(longRun)
+                    }
+                    if (moved) {
+                        lp.x = (startX + dx).coerceIn(0, (screenW - autoSize).coerceAtLeast(0))
+                        lp.y = (startY + dy).coerceIn(0, (screenH - autoSize).coerceAtLeast(0))
+                        wm.updateViewLayout(tv, lp)
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longRun)
+                    if (!moved && !longFired) toggleAuto()
+                }
+                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longRun)
+            }
+            true
+        }
+        wm.addView(tv, lp)
+        autoBtn = tv
+        autoParams = lp
+    }
+
+    private fun updateAutoButton(on: Boolean) {
+        val b = autoBtn ?: return
+        b.text = if (on) "⏸" else "▶"
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(if (on) Color.parseColor("#E0C026D3") else Color.parseColor("#CC1F2937"))
+        b.background = g
+    }
+
     private fun showLangPicker() {
         removePicker()
         val d = resources.displayMetrics.density
@@ -609,6 +721,8 @@ class OverlayService : Service() {
     private fun setButtonsVisibility(v: Int) {
         button?.visibility = v
         langButton?.visibility = v
+        autoBtn?.visibility = v
+        autoPanel?.visibility = v
     }
 
     private fun startSpin() {
@@ -643,20 +757,28 @@ class OverlayService : Service() {
         }
     }
 
-    private fun startSelection() {
+    // forAuto = true: เลือกกรอบสำหรับโหมดอ่านบทสนทนาอัตโนมัติ
+    private fun startSelection(forAuto: Boolean) {
         if (busy || selectView != null) return
         removeOverlay()
         removePicker()
         val v = SelectView(this) { rect ->
             handler.post {
                 removeSelection()
-                if (rect == null) toast(s("region_cancel")) else translateScreen(rect)
+                if (rect == null) {
+                    toast(s("region_cancel"))
+                } else if (forAuto) {
+                    saveRegion(rect)
+                    startAuto(rect)
+                } else {
+                    translateScreen(rect)
+                }
             }
         }
         try {
             wm.addView(v, fullScreenParams())
             selectView = v
-            toast(s("region_hint"))
+            toast(if (forAuto) s5("auto_select_hint") else s("region_hint"))
         } catch (e: Exception) {
             toast(sf("region_fail", e.message ?: ""))
         }
@@ -928,12 +1050,12 @@ class OverlayService : Service() {
         return groups
     }
 
-    // อ่านภาพทุกตัวพร้อมกัน แล้วแปลทุกกล่องพร้อมกัน แสดงทีละกล่องทันทีที่เสร็จ
-    private suspend fun recognizeAndShow(bmp: Bitmap, ox: Int, oy: Int): Int {
-        val myEpoch = epoch
+    // อ่านภาพด้วยตัวอ่านทุกตัวพร้อมกัน ได้รายการข้อความ (skipOwn = ข้ามปุ่ม/แผงของแอปเอง)
+    private suspend fun ocrCands(bmp: Bitmap, ox: Int, oy: Int, skipOwn: Boolean): List<Cand> {
         val image = InputImage.fromBitmap(bmp, 0)
         val multi = recognizers.size > 1
         val cands = ArrayList<Cand>()
+        val own: List<Rect> = if (skipOwn) ownRects() else emptyList()
 
         coroutineScope {
             val jobs = recognizers.map { (kind, rec) ->
@@ -957,11 +1079,15 @@ class OverlayService : Service() {
                     if (text.none { it.isLetter() }) continue
                     val score = scriptScore(kind, text)
                     if (multi && score < 0.3f) continue
+                    var hit = false
+                    for (r in own) {
+                        if (Rect.intersects(r, g.box)) { hit = true; break }
+                    }
+                    if (hit) continue
                     cands.add(Cand(Rect(g.box), text, score, kind, g.lines))
                 }
             }
         }
-        tOcr = SystemClock.elapsedRealtime()
 
         val sorted = cands.sortedWith(
             compareByDescending<Cand> { it.score }.thenByDescending { it.text.length }
@@ -974,8 +1100,11 @@ class OverlayService : Service() {
             }
             if (!clash) chosen.add(c)
         }
+        return chosen
+    }
 
-        // ตัดสินภาษาต้นทางจากทั้งหน้าจอ (แม่นกว่าเดาทีละคำสั้นๆ)
+    // ตัดสินภาษาต้นทางจากทั้งหน้าจอ (แม่นกว่าเดาทีละคำสั้นๆ) คืนค่า (ภาษาละติน, มีคานะไหม)
+    private suspend fun detectScreen(chosen: List<Cand>): Pair<String, Boolean> {
         var anyKana = false
         for (c in chosen) {
             if (hasKana(c.text)) { anyKana = true; break }
@@ -995,8 +1124,17 @@ class OverlayService : Service() {
                 // ใช้ค่าเริ่มต้นเป็นอังกฤษ
             }
         }
-        val screenLatin: String = detected
-        val screenJa: Boolean = anyKana
+        return Pair(detected, anyKana)
+    }
+
+    // อ่านภาพทุกตัวพร้อมกัน แล้วแปลทุกกล่องพร้อมกัน แสดงทีละกล่องทันทีที่เสร็จ
+    private suspend fun recognizeAndShow(bmp: Bitmap, ox: Int, oy: Int): Int {
+        val myEpoch = epoch
+        val chosen = ocrCands(bmp, ox, oy, false)
+        tOcr = SystemClock.elapsedRealtime()
+        val det = detectScreen(chosen)
+        val screenLatin: String = det.first
+        val screenJa: Boolean = det.second
 
         var shown = 0
         coroutineScope {
@@ -1262,15 +1400,23 @@ class OverlayService : Service() {
         }
     }
 
+    private fun warnTts(key: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTtsWarn > 8000) {
+            lastTtsWarn = now
+            toast(s(key))
+        }
+    }
+
     private fun speak(text: String, langTag: String) {
         val t = tts
         if (t == null || !ttsReady) {
-            toast(s("tts_notready"))
+            warnTts("tts_notready")
             return
         }
         val res = t.setLanguage(Locale.forLanguageTag(langTag))
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            toast(s("tts_nolang"))
+            warnTts("tts_nolang")
             return
         }
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tts")
@@ -1287,16 +1433,410 @@ class OverlayService : Service() {
         runCatching { tts?.stop() }
     }
 
+    // ================= โหมดอ่านบทสนทนา/โจทย์อัตโนมัติ =================
+    private fun orient(): String = if (screenW > screenH) "L" else "P"
+
+    private fun saveRegion(r: Rect) {
+        val o = orient()
+        Prefs.putInt(this, "ar" + o + "l", r.left)
+        Prefs.putInt(this, "ar" + o + "t", r.top)
+        Prefs.putInt(this, "ar" + o + "r", r.right)
+        Prefs.putInt(this, "ar" + o + "b", r.bottom)
+    }
+
+    private fun loadRegion(): Rect? {
+        val o = orient()
+        val l = Prefs.getInt(this, "ar" + o + "l", -1)
+        val t = Prefs.getInt(this, "ar" + o + "t", -1)
+        val r = Prefs.getInt(this, "ar" + o + "r", -1)
+        val b = Prefs.getInt(this, "ar" + o + "b", -1)
+        if (l < 0 || t < 0 || r <= l || b <= t) return null
+        return Rect(l, t, minOf(r, screenW), minOf(b, screenH))
+    }
+
+    private fun toggleAuto() {
+        if (autoJob != null) {
+            stopAuto()
+            toast(s5("auto_off"))
+            return
+        }
+        val r = loadRegion()
+        if (r == null) startSelection(true) else startAuto(r)
+    }
+
+    private fun startAuto(r: Rect) {
+        autoJob?.cancel()
+        autoRegion = Rect(r)
+        autoSpeak = Prefs.getInt(this, "autoSpeak", 1) == 1
+        panelPosSet = false
+        removeAutoPanel()
+        updateAutoButton(true)
+        toast(s5("auto_on"))
+        autoJob = scope.launch {
+            try {
+                autoLoop()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(sf("error_msg", e.message ?: ""))
+                updateAutoButton(false)
+                removeAutoPanel()
+                autoJob = null
+            }
+        }
+    }
+
+    private fun stopAuto() {
+        autoJob?.cancel()
+        autoJob = null
+        autoRegion = null
+        removeAutoPanel()
+        runCatching { tts?.stop() }
+        updateAutoButton(false)
+    }
+
+    // ลายนิ้วมือของภาพ ใช้เช็กว่าพิกเซลในกรอบเปลี่ยนไหม (ถ้าไม่เปลี่ยนก็ไม่ต้องอ่านภาพซ้ำ)
+    private fun signature(b: Bitmap): Int {
+        val s = Bitmap.createScaledBitmap(b, 32, 16, true)
+        val px = IntArray(32 * 16)
+        s.getPixels(px, 0, 32, 0, 0, 32, 16)
+        if (s !== b) s.recycle()
+        var h = 17
+        for (p in px) {
+            h = h * 31 + ((p shr 4) and 0x0F0F0F)
+        }
+        return h
+    }
+
+    private fun normalize(t: String): String {
+        val sb = StringBuilder()
+        for (ch in t.lowercase()) {
+            if (ch.isLetterOrDigit()) sb.append(ch)
+        }
+        return sb.toString()
+    }
+
+    // ความคล้ายของข้อความ 0..1 (ทนต่อการอ่านภาพพลาดไม่กี่ตัวอักษร)
+    private fun similarity(a0: String, b0: String): Double {
+        if (a0 == b0) return 1.0
+        if (a0.isEmpty() || b0.isEmpty()) return 0.0
+        val a = a0.take(400)
+        val b = b0.take(400)
+        val n = a.length
+        val m = b.length
+        var prev = IntArray(m + 1) { it }
+        var cur = IntArray(m + 1)
+        for (i in 1..n) {
+            cur[0] = i
+            for (j in 1..m) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            val tmp = prev
+            prev = cur
+            cur = tmp
+        }
+        return 1.0 - prev[m].toDouble() / maxOf(n, m)
+    }
+
+    // พื้นที่ของปุ่มลอยและแผงคำแปลของแอปเอง (ไม่อ่านข้อความในบริเวณนี้)
+    private fun ownRects(): List<Rect> {
+        val out = ArrayList<Rect>()
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        fun add(lp: WindowManager.LayoutParams?, v: View?, w: Int, h: Int) {
+            if (lp == null || v == null) return
+            val r = Rect(lp.x, lp.y, lp.x + w, lp.y + h)
+            r.inset(-pad, -pad)
+            out.add(r)
+        }
+        add(buttonParams, button, buttonSize, buttonSize)
+        add(langParams, langButton, langSize, langSize)
+        add(autoParams, autoBtn, autoSize, autoSize)
+        val pv = autoPanel
+        if (pv != null) add(autoPanelParams, pv, maxOf(pv.width, 1), maxOf(pv.height, autoPanelH))
+        return out
+    }
+
+    // แปลข้อความแต่ละย่อหน้า (โจทย์/ตัวเลือก) ตามลำดับบนลงล่าง
+    private suspend fun autoTranslate(chosen: List<Cand>): List<String> {
+        val det = detectScreen(chosen)
+        val latin: String = det.first
+        val ja: Boolean = det.second
+        val out = arrayOfNulls<String>(chosen.size)
+        coroutineScope {
+            for (i in chosen.indices) {
+                val c = chosen[i]
+                launch {
+                    var src = pickSource(c, latin, ja)
+                    if (c.kind == "latin" && c.text.length >= 25) {
+                        try {
+                            val code = langId.identifyLanguage(c.text).await()
+                            if (code != "und") {
+                                val l = TranslateLanguage.fromLanguageTag(code)
+                                if (l != null) src = l
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // ใช้ภาษาของทั้งหน้าจอ
+                        }
+                    }
+                    try {
+                        val tr = translate(c.text, src)
+                        if (tr != null) out[i] = tr.text
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // ข้ามข้อความที่แปลไม่ได้
+                    }
+                }
+            }
+        }
+        val res = ArrayList<String>()
+        for (x in out) {
+            if (x != null) res.add(x)
+        }
+        return res
+    }
+
+    private suspend fun autoLoop() {
+        // กระตุ้นให้เกิดเฟรมใหม่หนึ่งครั้ง กรณีหน้าจอนิ่งอยู่
+        autoBtn?.visibility = View.INVISIBLE
+        delay(150)
+        autoBtn?.visibility = View.VISIBLE
+
+        var curCands: List<Cand> = emptyList()
+        var sample = ""
+        var shownKey = ""
+        var sig = 0
+        var stable = 0
+        var gone = 0
+        while (true) {
+            delay(700)
+            val region = autoRegion ?: return
+            if (busy || selectView != null) continue
+            if (lowBattery()) {
+                toast(s("battery_low"))
+                stopAuto()
+                return
+            }
+            val img = reader?.acquireLatestImage()
+            if (img == null) {
+                // หน้าจอไม่เปลี่ยน ถือว่าข้อความเดิมคงที่
+                stable++
+            } else {
+                val full = try {
+                    withContext(Dispatchers.Default) { toBitmap(img) }
+                } finally {
+                    img.close()
+                }
+                val l = region.left.coerceIn(0, full.width - 1)
+                val t = region.top.coerceIn(0, full.height - 1)
+                val w = (region.right - l).coerceIn(1, full.width - l)
+                val h = (region.bottom - t).coerceIn(1, full.height - t)
+                val crop = Bitmap.createBitmap(full, l, t, w, h)
+                val newSig = signature(crop)
+                if (newSig == sig) {
+                    stable++
+                } else {
+                    sig = newSig
+                    var cands: List<Cand>? = null
+                    try {
+                        cands = ocrCands(crop, l, t, true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // ข้ามรอบนี้
+                    }
+                    if (cands != null) {
+                        val ordered = cands.sortedWith(compareBy<Cand>({ it.box.top }, { it.box.left }))
+                        val joined = normalize(ordered.joinToString(" ") { it.text })
+                        if (similarity(joined, sample) >= 0.96) {
+                            stable++
+                        } else {
+                            sample = joined
+                            curCands = ordered
+                            stable = 0
+                        }
+                    }
+                }
+            }
+
+            // ข้อความนิ่งแล้ว (ไม่เปลี่ยนอย่างน้อย 1 รอบ) ค่อยแปลและอ่าน
+            if (stable >= 1) {
+                if (sample.isNotEmpty()) {
+                    gone = 0
+                    if (similarity(sample, shownKey) < 0.9) {
+                        shownKey = sample
+                        val texts = autoTranslate(curCands)
+                        if (texts.isNotEmpty()) showAutoPanel(texts, region)
+                    }
+                } else {
+                    gone++
+                    if (gone >= 2 && shownKey.isNotEmpty()) {
+                        removeAutoPanel()
+                        shownKey = ""
+                    }
+                }
+            }
+            if (stable > 1000) stable = 2
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showAutoPanel(texts: List<String>, region: Rect) {
+        removeAutoPanel()
+        val d = resources.displayMetrics.density
+        val fg = Ui.TEXT
+        val p = (12 * d).toInt()
+        val w = minOf((screenW * 0.94f).toInt(), (640 * d).toInt())
+        val above = region.top
+        val below = screenH - region.bottom
+        val placeTop = above >= below
+        val avail = (if (placeTop) above else below) - (16 * d).toInt()
+        val maxScroll = minOf((screenH * 0.38f).toInt(), avail - (48 * d).toInt()).coerceAtLeast((70 * d).toInt())
+
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        for (t in texts) {
+            val tv = TextView(this)
+            tv.text = t
+            tv.textSize = 18f
+            tv.setTextColor(fg)
+            tv.setPadding(0, 0, 0, (8 * d).toInt())
+            content.addView(tv)
+        }
+        val scroll = MaxHeightScroll(this, maxScroll)
+        scroll.addView(content)
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        val title = TextView(this)
+        title.text = "⠿ " + s5("auto_title")
+        title.textSize = 12f
+        title.setTextColor(Ui.TEXT2)
+        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        fun iconBtn(label: String): TextView {
+            val b = TextView(this)
+            b.text = label
+            b.textSize = 18f
+            b.setTextColor(fg)
+            b.gravity = Gravity.CENTER
+            b.setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+            return b
+        }
+
+        val spk = iconBtn(if (autoSpeak) "🔊" else "🔇")
+        spk.setOnClickListener {
+            autoSpeak = !autoSpeak
+            Prefs.putInt(this, "autoSpeak", if (autoSpeak) 1 else 0)
+            spk.text = if (autoSpeak) "🔊" else "🔇"
+            if (!autoSpeak) runCatching { tts?.stop() }
+        }
+        val rep = iconBtn("↻")
+        rep.setOnClickListener { speak(lastAutoSpeech, target) }
+        val closeBtn = iconBtn("✕")
+        closeBtn.setOnClickListener {
+            stopAuto()
+            toast(s5("auto_off"))
+        }
+        header.addView(spk)
+        header.addView(rep)
+        header.addView(closeBtn)
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(p, p / 2, p, p)
+        box.background = Ui.rounded(this, 0xF01B1033.toInt(), 18f, 0x669F7AEA, 1f)
+        box.addView(header)
+        box.addView(scroll)
+
+        val lp = WindowManager.LayoutParams(
+            w, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        box.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.AT_MOST)
+        )
+        val mh = box.measuredHeight
+        autoPanelH = mh
+        var px = (screenW - w) / 2
+        var py = if (placeTop) (16 * d).toInt() else (screenH - mh - (16 * d).toInt()).coerceAtLeast(0)
+        if (panelPosSet) {
+            px = panelX.coerceIn(0, (screenW - w).coerceAtLeast(0))
+            py = panelY.coerceIn(0, (screenH - mh).coerceAtLeast(0))
+        }
+        lp.x = px
+        lp.y = py
+
+        // ลากที่แถบหัวแผงเพื่อย้ายตำแหน่ง
+        var dx0 = 0f
+        var dy0 = 0f
+        var sx = 0
+        var sy = 0
+        header.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dx0 = e.rawX
+                    dy0 = e.rawY
+                    sx = lp.x
+                    sy = lp.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val hh = box.height.coerceAtLeast(1)
+                    lp.x = (sx + (e.rawX - dx0).toInt()).coerceIn(0, (screenW - w).coerceAtLeast(0))
+                    lp.y = (sy + (e.rawY - dy0).toInt()).coerceIn(0, (screenH - hh).coerceAtLeast(0))
+                    runCatching { wm.updateViewLayout(box, lp) }
+                    panelX = lp.x
+                    panelY = lp.y
+                    panelPosSet = true
+                }
+            }
+            true
+        }
+
+        try {
+            wm.addView(box, lp)
+            autoPanel = box
+            autoPanelParams = lp
+        } catch (e: Exception) {
+            toast(sf("popup_fail", e.message ?: ""))
+            return
+        }
+
+        lastAutoSpeech = texts.joinToString(". ")
+        if (autoSpeak) speak(lastAutoSpeech, target)
+    }
+
+    private fun removeAutoPanel() {
+        autoPanel?.let { runCatching { wm.removeView(it) } }
+        autoPanel = null
+        autoPanelParams = null
+    }
+
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(batteryReceiver) }
         stopSpin()
+        stopAuto()
         removeOverlay()
         removeSelection()
         removePicker()
         button?.let { runCatching { wm.removeView(it) } }
         langButton?.let { runCatching { wm.removeView(it) } }
+        autoBtn?.let { runCatching { wm.removeView(it) } }
         runCatching { tts?.shutdown() }
         History.flush(applicationContext)
         display?.release()
