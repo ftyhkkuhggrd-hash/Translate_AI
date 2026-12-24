@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -280,7 +282,7 @@ class MainActivity : ComponentActivity() {
         headerLp.bottomMargin = Ui.dp(this, 18f)
         content.addView(header, headerLp)
 
-        // ---- การ์ด 1: ภาษา ----
+        // ---- การ์ด 1: ภาษา + โหมดฟอนต์พิกเซล ----
         val c1 = Ui.card(this)
         c1.addView(Ui.label(this, S.t(this, "ui_lang")))
         c1.addView(Ui.spinnerBox(this, S.LANG_NAMES, S.lang(this)) { pos ->
@@ -293,6 +295,28 @@ class MainActivity : ComponentActivity() {
         c1.addView(prefSpinner(targetNames, "target"))
         c1.addView(Ui.label(this, S.t(this, "source")))
         c1.addView(prefSpinner(scriptKeys.map { S.t(this, it) }, "script"))
+
+        val pixelSwitch = Switch(this)
+        pixelSwitch.text = S6.t(this, "pixel_mode")
+        pixelSwitch.textSize = 14f
+        pixelSwitch.setTextColor(Ui.TEXT)
+        pixelSwitch.isChecked = Prefs.getInt(this, "pixel", 1) == 1
+        pixelSwitch.thumbTintList = ColorStateList.valueOf(Ui.ACCENT2)
+        pixelSwitch.trackTintList = ColorStateList.valueOf(0x88A78BFA.toInt())
+        pixelSwitch.setOnCheckedChangeListener { _, checked ->
+            Prefs.putInt(this, "pixel", if (checked) 1 else 0)
+        }
+        val swLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        swLp.topMargin = Ui.dp(this, 16f)
+        c1.addView(pixelSwitch, swLp)
+        val pixelHint = TextView(this)
+        pixelHint.text = S6.t(this, "pixel_hint")
+        pixelHint.textSize = 12f
+        pixelHint.setTextColor(Ui.TEXT2)
+        pixelHint.setPadding(0, Ui.dp(this, 4f), 0, 0)
+        c1.addView(pixelHint)
         content.addView(c1, Ui.cardLp(this))
 
         // ---- การ์ด 2: หน้าตากล่องคำแปล ----
