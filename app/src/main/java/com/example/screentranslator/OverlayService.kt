@@ -247,6 +247,15 @@ class OverlayService : Service() {
 
     private fun s5(key: String): String = S5.t(this, key)
 
+    private fun s7(key: String): String = S7.t(this, key)
+
+    private fun sf7(key: String, vararg a: Any): String = S7.f(this, key, *a)
+
+    private fun aiOn(): Boolean = Prefs.getInt(this, "aiOn", 0) == 1
+
+    private fun aiModelId(): String =
+        AiClient.MODELS[Prefs.getInt(this, "aiModel", 0).coerceIn(0, AiClient.MODELS.size - 1)]
+
     // ชื่อภาษาจากรหัส เช่น en -> English
     private fun langName(code: String): String {
         val i = Langs.codes.indexOf(code)
@@ -832,6 +841,16 @@ class OverlayService : Service() {
                         ox = l
                         oy = t
                     }
+                    // โหมด AI: ส่งภาพให้ AI อ่านและแปล แล้วแสดงในแผง
+                    if (aiOn()) {
+                        if (AiStore.key(applicationContext).isBlank()) {
+                            toast(s7("ai_no_key"))
+                            return@launch
+                        }
+                        startSpin()
+                        aiShow(work, region ?: Rect(0, screenH / 2, screenW, screenH))
+                        return@launch
+                    }
                     startSpin()
                     val shown = withTimeoutOrNull(60_000L) { recognizeAndShow(work, ox, oy) }
                     val end = SystemClock.elapsedRealtime()
@@ -854,6 +873,28 @@ class OverlayService : Service() {
                 }
             }
         }, 150)
+    }
+
+    // ส่งภาพให้ AI อ่านและแปล แล้วแสดงผลในแผง (ต้นฉบับตัวเล็ก + คำแปลตัวใหญ่)
+    private suspend fun aiShow(bmp: Bitmap, region: Rect) {
+        try {
+            val items = AiClient.readAndTranslate(bmp, target, aiModelId(), AiStore.key(applicationContext))
+            if (items.isEmpty()) {
+                toast(s7("ai_none"))
+                return
+            }
+            val trs = ArrayList<String>()
+            val ors = ArrayList<String>()
+            for (x in items) {
+                trs.add(x.translation)
+                ors.add(x.original)
+            }
+            showAutoPanel(trs, region, ors)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast(sf7("ai_error", e.message ?: ""))
+        }
     }
 
     private suspend fun grabFrame(): Bitmap? {
@@ -1589,7 +1630,12 @@ class OverlayService : Service() {
         toast(s5("auto_on"))
         autoJob = scope.launch {
             try {
-                autoLoop()
+                if (aiOn() && AiStore.key(applicationContext).isNotBlank()) {
+                    autoLoopAi()
+                } else {
+                    if (aiOn()) toast(s7("ai_no_key"))
+                    autoLoop()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1798,8 +1844,101 @@ class OverlayService : Service() {
         }
     }
 
+    // โหมดอัตโนมัติแบบใช้ AI: ส่งภาพให้ AI เมื่อภาพนิ่งแล้ว (หรือเปลี่ยนตลอดนานๆ ค่อยส่งเป็นระยะ)
+    private suspend fun autoLoopAi() {
+        autoBtn?.visibility = View.INVISIBLE
+        delay(150)
+        autoBtn?.visibility = View.VISIBLE
+
+        var latest: Bitmap? = null
+        var sig = 0
+        var stable = 0
+        var changing = 0
+        var sentSig = 0
+        var hasSent = false
+        var lastCall = 0L
+        var lastKey = ""
+        while (true) {
+            delay(700)
+            val region = autoRegion ?: return
+            if (busy || selectView != null) continue
+            if (lowBattery()) {
+                toast(s("battery_low"))
+                stopAuto()
+                return
+            }
+            val img = reader?.acquireLatestImage()
+            if (img == null) {
+                stable++
+                changing = 0
+            } else {
+                val full = try {
+                    withContext(Dispatchers.Default) { toBitmap(img) }
+                } finally {
+                    img.close()
+                }
+                val l = region.left.coerceIn(0, full.width - 1)
+                val t = region.top.coerceIn(0, full.height - 1)
+                val w = (region.right - l).coerceIn(1, full.width - l)
+                val h = (region.bottom - t).coerceIn(1, full.height - t)
+                val crop = Bitmap.createBitmap(full, l, t, w, h)
+                latest = crop
+                val newSig = signature(crop)
+                if (newSig == sig) {
+                    stable++
+                    changing = 0
+                } else {
+                    sig = newSig
+                    stable = 0
+                    changing++
+                }
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            val bmp = latest
+            val sinceCall = now - lastCall
+            val settled = stable >= 2 && (!hasSent || sig != sentSig)
+            val longChanging = changing >= 8 && sinceCall >= 6000
+            if (bmp != null && sinceCall >= 2500 && (settled || longChanging)) {
+                lastCall = now
+                sentSig = sig
+                hasSent = true
+                changing = 0
+                try {
+                    val items = AiClient.readAndTranslate(bmp, target, aiModelId(), AiStore.key(applicationContext))
+                    if (items.isEmpty()) {
+                        if (lastKey.isNotEmpty()) {
+                            removeAutoPanel()
+                            lastKey = ""
+                        }
+                    } else {
+                        val trs = ArrayList<String>()
+                        val ors = ArrayList<String>()
+                        for (x in items) {
+                            trs.add(x.translation)
+                            ors.add(x.original)
+                        }
+                        var key = normalize(ors.joinToString(" "))
+                        if (key.isEmpty()) key = normalize(trs.joinToString(" "))
+                        if (similarity(key, lastKey) < 0.9) {
+                            lastKey = key
+                            showAutoPanel(trs, region, ors)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    toast(sf7("ai_error", e.message ?: ""))
+                    delay(4000)
+                }
+            }
+            if (stable > 1000) stable = 2
+        }
+    }
+
+    // แสดงแผงคำแปล (origs = ต้นฉบับของแต่ละบรรทัด ถ้ามีจะแสดงตัวเล็กเหนือคำแปล)
     @SuppressLint("ClickableViewAccessibility")
-    private fun showAutoPanel(texts: List<String>, region: Rect) {
+    private fun showAutoPanel(texts: List<String>, region: Rect, origs: List<String>? = null) {
         removeAutoPanel()
         val d = resources.displayMetrics.density
         val fg = Ui.TEXT
@@ -1813,9 +1952,17 @@ class OverlayService : Service() {
 
         val content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
-        for (t in texts) {
+        for (i in texts.indices) {
+            val o = origs?.getOrNull(i)
+            if (!o.isNullOrBlank()) {
+                val ot = TextView(this)
+                ot.text = o
+                ot.textSize = 12f
+                ot.setTextColor(Ui.TEXT2)
+                content.addView(ot)
+            }
             val tv = TextView(this)
-            tv.text = t
+            tv.text = texts[i]
             tv.textSize = 18f
             tv.setTextColor(fg)
             tv.setPadding(0, 0, 0, (8 * d).toInt())
@@ -1940,11 +2087,6 @@ class OverlayService : Service() {
         autoPanelParams = null
     }
 
-    private fun removePicker0() {
-        picker?.let { runCatching { wm.removeView(it) } }
-        picker = null
-    }
-
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
@@ -1953,7 +2095,7 @@ class OverlayService : Service() {
         stopAuto()
         removeOverlay()
         removeSelection()
-        removePicker0()
+        removePicker()
         button?.let { runCatching { wm.removeView(it) } }
         langButton?.let { runCatching { wm.removeView(it) } }
         autoBtn?.let { runCatching { wm.removeView(it) } }
