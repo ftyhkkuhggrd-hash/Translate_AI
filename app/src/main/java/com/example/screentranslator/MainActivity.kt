@@ -13,10 +13,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -123,6 +127,21 @@ class MainActivity : ComponentActivity() {
 
     private fun setStatus(s: String) {
         statusView?.text = s
+    }
+
+    // สวิตช์สไตล์ม่วงที่จำค่าไว้ใน Prefs
+    private fun prefSwitch(text: String, key: String, def: Int): Switch {
+        val sw = Switch(this)
+        sw.text = text
+        sw.textSize = 14f
+        sw.setTextColor(Ui.TEXT)
+        sw.isChecked = Prefs.getInt(this, key, def) == 1
+        sw.thumbTintList = ColorStateList.valueOf(Ui.ACCENT2)
+        sw.trackTintList = ColorStateList.valueOf(0x88A78BFA.toInt())
+        sw.setOnCheckedChangeListener { _, checked ->
+            Prefs.putInt(this, key, if (checked) 1 else 0)
+        }
+        return sw
     }
 
     // ---------- โหลดโมเดลภาษาล่วงหน้า ----------
@@ -296,21 +315,11 @@ class MainActivity : ComponentActivity() {
         c1.addView(Ui.label(this, S.t(this, "source")))
         c1.addView(prefSpinner(scriptKeys.map { S.t(this, it) }, "script"))
 
-        val pixelSwitch = Switch(this)
-        pixelSwitch.text = S6.t(this, "pixel_mode")
-        pixelSwitch.textSize = 14f
-        pixelSwitch.setTextColor(Ui.TEXT)
-        pixelSwitch.isChecked = Prefs.getInt(this, "pixel", 1) == 1
-        pixelSwitch.thumbTintList = ColorStateList.valueOf(Ui.ACCENT2)
-        pixelSwitch.trackTintList = ColorStateList.valueOf(0x88A78BFA.toInt())
-        pixelSwitch.setOnCheckedChangeListener { _, checked ->
-            Prefs.putInt(this, "pixel", if (checked) 1 else 0)
-        }
         val swLp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         )
         swLp.topMargin = Ui.dp(this, 16f)
-        c1.addView(pixelSwitch, swLp)
+        c1.addView(prefSwitch(S6.t(this, "pixel_mode"), "pixel", 1), swLp)
         val pixelHint = TextView(this)
         pixelHint.text = S6.t(this, "pixel_hint")
         pixelHint.textSize = 12f
@@ -318,6 +327,59 @@ class MainActivity : ComponentActivity() {
         pixelHint.setPadding(0, Ui.dp(this, 4f), 0, 0)
         c1.addView(pixelHint)
         content.addView(c1, Ui.cardLp(this))
+
+        // ---- การ์ด AI: อ่านและแปลด้วย AI ออนไลน์ ----
+        val cAi = Ui.card(this)
+        val aiTitle = TextView(this)
+        aiTitle.text = S7.t(this, "ai_title")
+        aiTitle.textSize = 14f
+        aiTitle.typeface = Typeface.DEFAULT_BOLD
+        aiTitle.setTextColor(Ui.ACCENT)
+        cAi.addView(aiTitle)
+
+        val aiSwLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        aiSwLp.topMargin = Ui.dp(this, 12f)
+        cAi.addView(prefSwitch(S7.t(this, "ai_enable"), "aiOn", 0), aiSwLp)
+
+        val keyEdit = EditText(this)
+        keyEdit.hint = S7.t(this, "ai_key_hint")
+        keyEdit.setHintTextColor(0x88B9A8E8.toInt())
+        keyEdit.setTextColor(Ui.TEXT)
+        keyEdit.textSize = 14f
+        keyEdit.setSingleLine(true)
+        keyEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        keyEdit.background = Ui.rounded(this, Ui.FIELD, 14f, 0x55A78BFA, 1f)
+        keyEdit.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
+        keyEdit.setText(AiStore.key(this))
+        keyEdit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                AiStore.setKey(this@MainActivity, s?.toString() ?: "")
+            }
+        })
+        val keyLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        keyLp.topMargin = Ui.dp(this, 12f)
+        cAi.addView(keyEdit, keyLp)
+
+        cAi.addView(Ui.label(this, S7.t(this, "ai_model_label")))
+        cAi.addView(
+            prefSpinner(
+                listOf(S7.t(this, "ai_model_fast"), S7.t(this, "ai_model_accurate")),
+                "aiModel"
+            )
+        )
+        val aiNote = TextView(this)
+        aiNote.text = S7.t(this, "ai_note")
+        aiNote.textSize = 12f
+        aiNote.setTextColor(Ui.TEXT2)
+        aiNote.setPadding(0, Ui.dp(this, 10f), 0, 0)
+        cAi.addView(aiNote)
+        content.addView(cAi, Ui.cardLp(this))
 
         // ---- การ์ด 2: หน้าตากล่องคำแปล ----
         val c2 = Ui.card(this)
@@ -386,7 +448,7 @@ class MainActivity : ComponentActivity() {
         )
         setContentView(page)
 
-        Ui.enter(listOf(header, c1, c2, c3, c4))
+        Ui.enter(listOf(header, c1, cAi, c2, c3, c4))
     }
 
     private fun start() {
