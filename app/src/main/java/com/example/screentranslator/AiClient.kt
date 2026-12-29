@@ -11,17 +11,32 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-// ที่เก็บ API key (อยู่ในเครื่องนี้เท่านั้น)
+// ที่เก็บ API key (อยู่ในเครื่องนี้เท่านั้น) พร้อมล้างอักขระที่ทำให้ key พัง
 object AiStore {
     private const val PREFS = "ai"
 
+    // ตัดช่องว่าง ขึ้นบรรทัดใหม่ อักขระล่องหน และเครื่องหมายคำพูดออก
+    fun clean(raw: String): String {
+        val sb = StringBuilder()
+        for (ch in raw) {
+            val c = ch.code
+            if (ch.isWhitespace()) continue
+            if (c in 0x200B..0x200F || c == 0xFEFF || c == 0x2060) continue
+            if (ch == '"' || ch == '\'' || ch == '“' || ch == '”' || ch == '‘' || ch == '’') continue
+            sb.append(ch)
+        }
+        return sb.toString()
+    }
+
     fun key(c: Context): String =
-        c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("key", "")?.trim() ?: ""
+        clean(
+            c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("key", "") ?: ""
+        )
 
     fun setKey(c: Context, k: String) {
         c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString("key", k.trim()).apply()
+            .edit().putString("key", clean(k)).apply()
     }
 }
 
@@ -50,6 +65,46 @@ object AiClient {
         "id" -> "Indonesian"
         "tr" -> "Turkish"
         else -> code
+    }
+
+    // ส่งคำขอไปยัง API (ทำงานแบบรอผล ต้องเรียกจากเธรดเบื้องหลัง) คืนข้อความตอบกลับดิบ
+    private fun postJson(body: JSONObject, key: String): String {
+        val conn = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            conn.setRequestProperty("content-type", "application/json")
+            conn.setRequestProperty("x-api-key", key)
+            conn.setRequestProperty("anthropic-version", "2023-06-01")
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                throw Exception("HTTP " + code + " " + errorText(resp))
+            }
+            return resp
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ทดสอบ key ด้วยคำขอสั้นๆ (เรียกจากเธรดเบื้องหลัง) คืน null ถ้าใช้ได้ หรือข้อความสาเหตุ
+    fun testKey(model: String, key: String): String? {
+        return try {
+            val msg = JSONObject().put("role", "user").put("content", "Hi")
+            val body = JSONObject()
+                .put("model", model)
+                .put("max_tokens", 8)
+                .put("messages", JSONArray().put(msg))
+            postJson(body, key)
+            null
+        } catch (e: Exception) {
+            e.message ?: "error"
+        }
     }
 
     suspend fun readAndTranslate(src: Bitmap, targetCode: String, model: String, key: String): List<AiItem> =
@@ -107,24 +162,7 @@ object AiClient {
                 .put("max_tokens", 1500)
                 .put("messages", JSONArray().put(message))
 
-            val conn = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.doOutput = true
-            conn.setRequestProperty("content-type", "application/json")
-            conn.setRequestProperty("x-api-key", key)
-            conn.setRequestProperty("anthropic-version", "2023-06-01")
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            conn.disconnect()
-            if (code !in 200..299) {
-                throw Exception("HTTP " + code + " " + errorText(resp))
-            }
-
+            val resp = postJson(body, key)
             val root = JSONObject(resp)
             val arr = root.optJSONArray("content") ?: JSONArray()
             val sb = StringBuilder()
