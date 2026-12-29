@@ -2,6 +2,7 @@ package com.example.screentranslator
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -142,6 +143,14 @@ class MainActivity : ComponentActivity() {
             Prefs.putInt(this, key, if (checked) 1 else 0)
         }
         return sw
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Toast.makeText(this, e.message ?: "", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---------- โหลดโมเดลภาษาล่วงหน้า ----------
@@ -343,6 +352,21 @@ class MainActivity : ComponentActivity() {
         aiSwLp.topMargin = Ui.dp(this, 12f)
         cAi.addView(prefSwitch(S7.t(this, "ai_enable"), "aiOn", 0), aiSwLp)
 
+        // วิธีได้ key + ปุ่มเปิดหน้าสร้าง key
+        val helpTv = TextView(this)
+        helpTv.text = S7.t(this, "key_help")
+        helpTv.textSize = 12f
+        helpTv.setTextColor(Ui.TEXT2)
+        helpTv.setPadding(0, Ui.dp(this, 12f), 0, 0)
+        cAi.addView(helpTv)
+        cAi.addView(
+            Ui.ghostButton(this, S7.t(this, "key_open"), false) {
+                openUrl("https://console.anthropic.com/settings/keys")
+            },
+            Ui.btnLp(this)
+        )
+
+        // ช่องใส่ key
         val keyEdit = EditText(this)
         keyEdit.hint = S7.t(this, "ai_key_hint")
         keyEdit.setHintTextColor(0x88B9A8E8.toInt())
@@ -353,18 +377,109 @@ class MainActivity : ComponentActivity() {
         keyEdit.background = Ui.rounded(this, Ui.FIELD, 14f, 0x55A78BFA, 1f)
         keyEdit.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
         keyEdit.setText(AiStore.key(this))
-        keyEdit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
-            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                AiStore.setKey(this@MainActivity, s?.toString() ?: "")
-            }
-        })
         val keyLp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         )
         keyLp.topMargin = Ui.dp(this, 12f)
         cAi.addView(keyEdit, keyLp)
+
+        // บรรทัดสถานะ key
+        val keyStatus = TextView(this)
+        keyStatus.textSize = 12f
+        keyStatus.setTextColor(Ui.TEXT2)
+        keyStatus.setPadding(0, Ui.dp(this, 8f), 0, 0)
+
+        fun refreshStatus() {
+            val k = AiStore.key(this)
+            if (k.isEmpty()) {
+                keyStatus.text = S7.t(this, "key_status_none")
+            } else {
+                val head = k.take(10)
+                val tail = k.takeLast(4)
+                var msg = S7.f(this, "key_status", head, tail, k.length)
+                if (!k.startsWith("sk-ant-")) msg = msg + "\n" + S7.t(this, "key_warn_prefix")
+                keyStatus.text = msg
+            }
+        }
+
+        keyEdit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                AiStore.setKey(this@MainActivity, s?.toString() ?: "")
+                refreshStatus()
+            }
+        })
+        cAi.addView(keyStatus)
+
+        // ปุ่ม วาง / ดูซ่อน / ทดสอบ
+        var keyVisible = false
+        val btnRow = LinearLayout(this)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+
+        fun rowLp(): LinearLayout.LayoutParams {
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp.marginStart = Ui.dp(this, 3f)
+            lp.marginEnd = Ui.dp(this, 3f)
+            return lp
+        }
+
+        btnRow.addView(
+            Ui.ghostButton(this, S7.t(this, "key_paste"), false) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip
+                val raw = if (clip != null && clip.itemCount > 0) {
+                    clip.getItemAt(0).coerceToText(this).toString()
+                } else {
+                    ""
+                }
+                keyEdit.setText(AiStore.clean(raw))
+                keyEdit.setSelection(keyEdit.text.length)
+                refreshStatus()
+            },
+            rowLp()
+        )
+        btnRow.addView(
+            Ui.ghostButton(this, S7.t(this, "key_show"), false) {
+                keyVisible = !keyVisible
+                val variation = if (keyVisible) {
+                    InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                keyEdit.inputType = InputType.TYPE_CLASS_TEXT or variation
+                keyEdit.setSelection(keyEdit.text.length)
+            },
+            rowLp()
+        )
+        btnRow.addView(
+            Ui.ghostButton(this, S7.t(this, "key_test"), false) {
+                val k = AiStore.key(this)
+                if (k.isEmpty()) {
+                    keyStatus.text = S7.t(this, "key_status_none")
+                } else {
+                    keyStatus.text = S7.t(this, "key_testing")
+                    val model = AiClient.MODELS[Prefs.getInt(this, "aiModel", 0).coerceIn(0, AiClient.MODELS.size - 1)]
+                    Thread {
+                        val err = AiClient.testKey(model, k)
+                        runOnUiThread {
+                            keyStatus.text = if (err == null) {
+                                S7.t(this, "key_test_ok")
+                            } else {
+                                S7.f(this, "key_test_fail", err)
+                            }
+                        }
+                    }.start()
+                }
+            },
+            rowLp()
+        )
+        val btnRowLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        btnRowLp.topMargin = Ui.dp(this, 10f)
+        cAi.addView(btnRow, btnRowLp)
+        refreshStatus()
 
         cAi.addView(Ui.label(this, S7.t(this, "ai_model_label")))
         cAi.addView(
