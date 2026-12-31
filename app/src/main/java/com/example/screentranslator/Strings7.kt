@@ -21,33 +21,25 @@ object S7 {
             "기기 내 인식 대신 AI 사용"
         ),
         "ai_key_hint" to arrayOf(
-            "วาง Anthropic API key ที่นี่ (sk-ant-...)",
-            "Paste your Anthropic API key here (sk-ant-...)",
-            "在此粘贴 Anthropic API key（sk-ant-...）",
-            "Anthropic の API キーを貼り付け（sk-ant-...）",
-            "여기에 Anthropic API 키 붙여넣기 (sk-ant-...)"
+            "วาง API key (Gemini ขึ้นต้น AIza... / Claude ขึ้นต้น sk-ant-...)",
+            "Paste API key (Gemini starts with AIza... / Claude with sk-ant-...)",
+            "粘贴 API key（Gemini 以 AIza 开头 / Claude 以 sk-ant- 开头）",
+            "API キーを貼り付け（Gemini は AIza…、Claude は sk-ant-…）",
+            "API 키 붙여넣기 (Gemini는 AIza…, Claude는 sk-ant-…)"
         ),
-        "ai_model_label" to arrayOf("โมเดล AI", "AI model", "AI 模型", "AIモデル", "AI 모델"),
-        "ai_model_fast" to arrayOf(
-            "เร็วและประหยัด (Haiku)",
-            "Fast & cheap (Haiku)",
-            "快速省钱（Haiku）",
-            "高速・低コスト（Haiku）",
-            "빠르고 저렴 (Haiku)"
-        ),
-        "ai_model_accurate" to arrayOf(
-            "แม่นกว่า (Sonnet)",
-            "More accurate (Sonnet)",
-            "更准确（Sonnet）",
-            "より高精度（Sonnet）",
-            "더 정확 (Sonnet)"
+        "ai_model_auto" to arrayOf(
+            "โมเดล AI: แอปเลือกรุ่นที่เหมาะให้อัตโนมัติ",
+            "AI model: chosen automatically by the app",
+            "AI 模型：由应用自动选择",
+            "AIモデル：アプリが自動で選択します",
+            "AI 모델: 앱이 자동으로 선택"
         ),
         "ai_note" to arrayOf(
-            "เมื่อเปิด ภาพบริเวณที่แปลจะถูกส่งไปยัง Anthropic ผ่านอินเทอร์เน็ต และมีค่าใช้จ่ายตามการใช้งาน API key ของคุณ (โหมดอัตโนมัติเรียกบ่อยกว่า จึงเสียมากกว่า) key เก็บไว้ในเครื่องนี้เท่านั้น ถ้าไม่ใส่ key หรือปิดสวิตช์ แอปจะใช้ตัวอ่านในเครื่องเหมือนเดิม",
-            "When on, the captured area is sent to Anthropic over the internet and billed to your API key (auto mode calls more often, so it costs more). The key is stored only on this device. Without a key, or with the switch off, the app uses the on-device reader as before.",
-            "开启后，截取的区域会通过互联网发送给 Anthropic，并按您的 API key 用量计费（自动模式调用更频繁，费用更高）。密钥只保存在本机。未填写密钥或关闭开关时，应用仍使用本机识别。",
-            "オンにすると、キャプチャした範囲がインターネット経由で Anthropic に送信され、お使いの API キーの利用料金がかかります（自動モードは呼び出しが多いため高くなります）。キーはこの端末にのみ保存されます。キー未設定またはオフの場合は、これまでどおり端末内の読み取りを使います。",
-            "켜면 캡처한 영역이 인터넷을 통해 Anthropic으로 전송되며 사용자의 API 키 사용량에 따라 요금이 청구됩니다 (자동 모드는 호출이 더 잦아 비용이 더 듭니다). 키는 이 기기에만 저장됩니다. 키가 없거나 스위치를 끄면 기존처럼 기기 내 인식을 사용합니다."
+            "เมื่อเปิด ภาพบริเวณที่แปลจะถูกส่งไปยังผู้ให้บริการ AI ที่ตรงกับ key ผ่านอินเทอร์เน็ต (Google สำหรับ Gemini, Anthropic สำหรับ Claude) ค่าใช้จ่ายและโควตาเป็นไปตามบัญชีของคุณ Gemini มีรุ่นฟรีที่จำกัดจำนวนครั้ง และเงื่อนไขของ Google อาจให้นำข้อมูลรุ่นฟรีไปปรับปรุงบริการ (ตรวจเงื่อนไขล่าสุดเอง) โหมดอัตโนมัติเรียกบ่อยกว่า key เก็บไว้ในเครื่องนี้เท่านั้น ถ้าไม่ใส่ key หรือปิดสวิตช์ แอปจะใช้ตัวอ่านในเครื่องเหมือนเดิม",
+            "When on, the captured area is sent over the internet to the AI provider matching your key (Google for Gemini, Anthropic for Claude). Cost and quota follow your own account. Gemini has a limited free tier, and Google's terms may allow free-tier data to be used to improve their services (check the latest terms yourself). Auto mode calls more often. The key is stored only on this device. Without a key, or with the switch off, the app uses the on-device reader as before.",
+            "开启后，截取的区域会通过互联网发送给与密钥对应的 AI 服务商（Gemini 为 Google，Claude 为 Anthropic）。费用和额度取决于您自己的账号。Gemini 有次数受限的免费版，Google 的条款可能允许将免费版数据用于改进服务（请自行查看最新条款）。自动模式调用更频繁。密钥只保存在本机。未填写密钥或关闭开关时，应用仍使用本机识别。",
+            "オンにすると、キャプチャした範囲がキーに対応するAIプロバイダー（Gemini は Google、Claude は Anthropic）へインターネット経由で送信されます。料金と上限はご自身のアカウントに従います。Gemini には回数制限つきの無料枠があり、Google の規約により無料枠のデータがサービス改善に使われる場合があります（最新の規約をご確認ください）。自動モードは呼び出しが多くなります。キーはこの端末にのみ保存されます。キー未設定またはオフの場合は、これまでどおり端末内の読み取りを使います。",
+            "켜면 캡처한 영역이 키에 맞는 AI 제공업체(Gemini는 Google, Claude는 Anthropic)로 인터넷을 통해 전송됩니다. 비용과 한도는 본인 계정에 따릅니다. Gemini는 횟수 제한이 있는 무료 등급이 있으며, Google 약관에 따라 무료 등급 데이터가 서비스 개선에 사용될 수 있습니다(최신 약관을 직접 확인하세요). 자동 모드는 호출이 더 잦습니다. 키는 이 기기에만 저장됩니다. 키가 없거나 스위치를 끄면 기존처럼 기기 내 인식을 사용합니다."
         ),
         "ai_no_key" to arrayOf(
             "ใส่ API key ในหน้าแรกก่อน หรือปิดโหมด AI",
@@ -68,18 +60,25 @@ object S7 {
         "key_show" to arrayOf("👁 ดู/ซ่อน", "👁 Show/hide", "👁 显示/隐藏", "👁 表示/非表示", "👁 보기/숨기기"),
         "key_test" to arrayOf("✅ ทดสอบ key", "✅ Test key", "✅ 测试密钥", "✅ キーをテスト", "✅ 키 테스트"),
         "key_open" to arrayOf(
-            "🔑 เปิดหน้าสร้าง key",
-            "🔑 Open key page",
-            "🔑 打开密钥页面",
-            "🔑 キー作成ページを開く",
-            "🔑 키 생성 페이지 열기"
+            "🔑 สร้าง key Claude",
+            "🔑 Get Claude key",
+            "🔑 获取 Claude 密钥",
+            "🔑 Claude キーを作成",
+            "🔑 Claude 키 만들기"
+        ),
+        "key_open_gemini" to arrayOf(
+            "🔑 สร้าง key Gemini (มีรุ่นฟรี)",
+            "🔑 Get Gemini key (free tier)",
+            "🔑 获取 Gemini 密钥（有免费额度）",
+            "🔑 Gemini キーを作成（無料枠あり）",
+            "🔑 Gemini 키 만들기 (무료 사용량 있음)"
         ),
         "key_help" to arrayOf(
-            "วิธีได้ key: กด \"เปิดหน้าสร้าง key\" (console.anthropic.com) แล้วเลือก Create Key คัดลอกทั้งเส้น (ขึ้นต้นด้วย sk-ant-) กลับมากด \"วาง key\" และต้องเติมเครดิตในเมนู Billing ด้วย key ของ OpenAI/Gemini หรือบัญชีแชต Claude ใช้ไม่ได้ ข้อความ \"HTTP 401 invalid x-api-key\" แปลว่า key ผิดหรือไม่ครบ",
-            "How to get a key: tap \"Open key page\" (console.anthropic.com), choose Create Key, copy the whole key (starts with sk-ant-), come back and tap \"Paste key\". Also add credit under Billing. Keys from OpenAI/Gemini or a Claude chat account won't work. \"HTTP 401 invalid x-api-key\" means the key is wrong or incomplete.",
-            "获取密钥：点击“打开密钥页面”（console.anthropic.com），选择 Create Key，复制完整密钥（以 sk-ant- 开头），返回后点击“粘贴密钥”。还需要在 Billing 中充值。OpenAI/Gemini 的密钥或 Claude 聊天账号都不能用。提示“HTTP 401 invalid x-api-key”表示密钥错误或不完整。",
-            "キーの入手方法：「キー作成ページを開く」（console.anthropic.com）で Create Key を選び、キー全体（sk-ant- で始まる）をコピーして戻り、「キーを貼り付け」をタップします。Billing でクレジットの追加も必要です。OpenAI/Gemini のキーや Claude チャットのアカウントは使えません。「HTTP 401 invalid x-api-key」はキーが間違っているか不完全という意味です。",
-            "키 받는 방법: '키 생성 페이지 열기'(console.anthropic.com)에서 Create Key를 선택하고 키 전체(sk-ant- 로 시작)를 복사한 뒤 돌아와 '키 붙여넣기'를 누르세요. Billing에서 크레딧 충전도 필요합니다. OpenAI/Gemini 키나 Claude 채팅 계정은 사용할 수 없습니다. 'HTTP 401 invalid x-api-key'는 키가 틀렸거나 불완전하다는 뜻입니다."
+            "ใช้ได้ทั้ง Gemini (Google) และ Claude (Anthropic) แอปดูตัวอักษรหน้า key แล้วเลือกผู้ให้บริการและโมเดลให้เอง\n• Gemini: กด \"สร้าง key Gemini\" ล็อกอินบัญชี Google แล้วกด Create API key (มีรุ่นฟรี แต่จำกัดจำนวนครั้ง)\n• Claude: กด \"สร้าง key Claude\" ต้องเติมเครดิตใน Billing ก่อน\nคัดลอก key ทั้งเส้น กลับมากด \"วาง key\" แล้วกด \"ทดสอบ key\" ถ้า key ผิดชนิดหรือไม่ครบ จะขึ้นข้อความว่า invalid",
+            "Works with both Gemini (Google) and Claude (Anthropic). The app reads the start of your key and picks the provider and model automatically.\n• Gemini: tap \"Get Gemini key\", sign in with Google and press Create API key (free tier available, limited usage)\n• Claude: tap \"Get Claude key\"; add credit under Billing first\nCopy the whole key, come back, tap \"Paste key\", then \"Test key\". A wrong or incomplete key shows an invalid message.",
+            "支持 Gemini（Google）和 Claude（Anthropic）。应用根据密钥开头自动选择服务商和模型。\n• Gemini：点“获取 Gemini 密钥”，用 Google 账号登录后点 Create API key（有免费额度，次数有限）\n• Claude：点“获取 Claude 密钥”，需先在 Billing 充值\n复制完整密钥，返回后点“粘贴密钥”，再点“测试密钥”。密钥错误或不完整会提示 invalid。",
+            "Gemini（Google）と Claude（Anthropic）の両方に対応。キーの先頭を見て、プロバイダーとモデルを自動で選びます。\n• Gemini：「Gemini キーを作成」から Google でログインし Create API key（無料枠あり、回数制限あり）\n• Claude：「Claude キーを作成」。先に Billing でクレジットを追加\nキー全体をコピーして戻り、「キーを貼り付け」→「キーをテスト」。間違いや不完全なキーは invalid と表示されます。",
+            "Gemini(Google)와 Claude(Anthropic) 모두 지원합니다. 키의 앞부분을 보고 제공업체와 모델을 자동으로 선택합니다.\n• Gemini: 'Gemini 키 만들기'에서 Google 로그인 후 Create API key (무료 등급 있음, 횟수 제한)\n• Claude: 'Claude 키 만들기', 먼저 Billing에서 크레딧 충전\n키 전체를 복사해 돌아와 '키 붙여넣기' → '키 테스트'. 틀리거나 불완전한 키는 invalid로 표시됩니다."
         ),
         "key_status_none" to arrayOf(
             "ยังไม่ได้ใส่ key",
@@ -95,12 +94,19 @@ object S7 {
             "保存済みキー：%s…%s（%d文字）",
             "저장된 키: %s…%s (%d자)"
         ),
-        "key_warn_prefix" to arrayOf(
-            "⚠ key ของ Anthropic ต้องขึ้นต้นด้วย sk-ant-",
-            "⚠ An Anthropic key must start with sk-ant-",
-            "⚠ Anthropic 密钥必须以 sk-ant- 开头",
-            "⚠ Anthropic のキーは sk-ant- で始まります",
-            "⚠ Anthropic 키는 sk-ant- 로 시작해야 합니다"
+        "key_provider" to arrayOf(
+            "ผู้ให้บริการ: %s (ตรวจจากหน้า key อัตโนมัติ)",
+            "Provider: %s (detected from the key)",
+            "服务商：%s（根据密钥自动识别）",
+            "プロバイダー：%s（キーから自動判定）",
+            "제공업체: %s (키로 자동 감지)"
+        ),
+        "key_warn_unknown" to arrayOf(
+            "⚠ ไม่รู้จักรูปแบบ key: Gemini ขึ้นต้น AIza, Claude ขึ้นต้น sk-ant-",
+            "⚠ Unknown key format: Gemini starts with AIza, Claude with sk-ant-",
+            "⚠ 无法识别的密钥格式：Gemini 以 AIza 开头，Claude 以 sk-ant- 开头",
+            "⚠ キーの形式が不明です：Gemini は AIza、Claude は sk-ant- で始まります",
+            "⚠ 알 수 없는 키 형식: Gemini는 AIza, Claude는 sk-ant- 로 시작"
         ),
         "key_testing" to arrayOf(
             "กำลังทดสอบ key...",
@@ -109,12 +115,12 @@ object S7 {
             "キーをテスト中…",
             "키 테스트 중…"
         ),
-        "key_test_ok" to arrayOf(
-            "✅ key ใช้ได้ (โมเดลตอบกลับแล้ว)",
-            "✅ Key works (the model replied)",
-            "✅ 密钥可用（模型已响应）",
-            "✅ キーは有効です（モデルが応答しました）",
-            "✅ 키 정상 (모델 응답 확인)"
+        "key_test_ok2" to arrayOf(
+            "✅ key ใช้ได้\nผู้ให้บริการ: %s\nโมเดลที่เลือกให้: %s",
+            "✅ Key works\nProvider: %s\nModel chosen: %s",
+            "✅ 密钥可用\n服务商：%s\n已选模型：%s",
+            "✅ キーは有効です\nプロバイダー：%s\n選択されたモデル：%s",
+            "✅ 키 정상\n제공업체: %s\n선택된 모델: %s"
         ),
         "key_test_fail" to arrayOf(
             "❌ ใช้ไม่ได้: %s",
