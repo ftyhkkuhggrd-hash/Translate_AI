@@ -337,7 +337,7 @@ class MainActivity : ComponentActivity() {
         c1.addView(pixelHint)
         content.addView(c1, Ui.cardLp(this))
 
-        // ---- การ์ด AI: อ่านและแปลด้วย AI ออนไลน์ ----
+        // ---- การ์ด AI: อ่านและแปลด้วย AI ออนไลน์ (Gemini หรือ Claude) ----
         val cAi = Ui.card(this)
         val aiTitle = TextView(this)
         aiTitle.text = S7.t(this, "ai_title")
@@ -352,19 +352,41 @@ class MainActivity : ComponentActivity() {
         aiSwLp.topMargin = Ui.dp(this, 12f)
         cAi.addView(prefSwitch(S7.t(this, "ai_enable"), "aiOn", 0), aiSwLp)
 
-        // วิธีได้ key + ปุ่มเปิดหน้าสร้าง key
+        // วิธีได้ key
         val helpTv = TextView(this)
         helpTv.text = S7.t(this, "key_help")
         helpTv.textSize = 12f
         helpTv.setTextColor(Ui.TEXT2)
         helpTv.setPadding(0, Ui.dp(this, 12f), 0, 0)
         cAi.addView(helpTv)
-        cAi.addView(
+
+        fun rowLp(): LinearLayout.LayoutParams {
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            lp.marginStart = Ui.dp(this, 3f)
+            lp.marginEnd = Ui.dp(this, 3f)
+            return lp
+        }
+
+        // ปุ่มเปิดหน้าสร้าง key (Gemini / Claude)
+        val openRow = LinearLayout(this)
+        openRow.orientation = LinearLayout.HORIZONTAL
+        openRow.addView(
+            Ui.ghostButton(this, S7.t(this, "key_open_gemini"), false) {
+                openUrl("https://aistudio.google.com/apikey")
+            },
+            rowLp()
+        )
+        openRow.addView(
             Ui.ghostButton(this, S7.t(this, "key_open"), false) {
                 openUrl("https://console.anthropic.com/settings/keys")
             },
-            Ui.btnLp(this)
+            rowLp()
         )
+        val openRowLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        openRowLp.topMargin = Ui.dp(this, 10f)
+        cAi.addView(openRow, openRowLp)
 
         // ช่องใส่ key
         val keyEdit = EditText(this)
@@ -393,13 +415,14 @@ class MainActivity : ComponentActivity() {
             val k = AiStore.key(this)
             if (k.isEmpty()) {
                 keyStatus.text = S7.t(this, "key_status_none")
-            } else {
-                val head = k.take(10)
-                val tail = k.takeLast(4)
-                var msg = S7.f(this, "key_status", head, tail, k.length)
-                if (!k.startsWith("sk-ant-")) msg = msg + "\n" + S7.t(this, "key_warn_prefix")
-                keyStatus.text = msg
+                return
             }
+            var msg = S7.f(this, "key_status", k.take(6), k.takeLast(4), k.length)
+            msg = msg + "\n" + S7.f(this, "key_provider", AiClient.providerName(AiClient.providerOf(k)))
+            if (!k.startsWith("AIza") && !k.startsWith("sk-ant-")) {
+                msg = msg + "\n" + S7.t(this, "key_warn_unknown")
+            }
+            keyStatus.text = msg
         }
 
         keyEdit.addTextChangedListener(object : TextWatcher {
@@ -416,13 +439,6 @@ class MainActivity : ComponentActivity() {
         var keyVisible = false
         val btnRow = LinearLayout(this)
         btnRow.orientation = LinearLayout.HORIZONTAL
-
-        fun rowLp(): LinearLayout.LayoutParams {
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.marginStart = Ui.dp(this, 3f)
-            lp.marginEnd = Ui.dp(this, 3f)
-            return lp
-        }
 
         btnRow.addView(
             Ui.ghostButton(this, S7.t(this, "key_paste"), false) {
@@ -459,14 +475,13 @@ class MainActivity : ComponentActivity() {
                     keyStatus.text = S7.t(this, "key_status_none")
                 } else {
                     keyStatus.text = S7.t(this, "key_testing")
-                    val model = AiClient.MODELS[Prefs.getInt(this, "aiModel", 0).coerceIn(0, AiClient.MODELS.size - 1)]
                     Thread {
-                        val err = AiClient.testKey(model, k)
+                        val r = AiClient.testKey(k)
                         runOnUiThread {
-                            keyStatus.text = if (err == null) {
-                                S7.t(this, "key_test_ok")
+                            keyStatus.text = if (r.ok) {
+                                S7.f(this, "key_test_ok2", r.provider, r.model)
                             } else {
-                                S7.f(this, "key_test_fail", err)
+                                S7.f(this, "key_test_fail", r.error)
                             }
                         }
                     }.start()
@@ -481,13 +496,13 @@ class MainActivity : ComponentActivity() {
         cAi.addView(btnRow, btnRowLp)
         refreshStatus()
 
-        cAi.addView(Ui.label(this, S7.t(this, "ai_model_label")))
-        cAi.addView(
-            prefSpinner(
-                listOf(S7.t(this, "ai_model_fast"), S7.t(this, "ai_model_accurate")),
-                "aiModel"
-            )
-        )
+        val autoModel = TextView(this)
+        autoModel.text = S7.t(this, "ai_model_auto")
+        autoModel.textSize = 12f
+        autoModel.setTextColor(Ui.TEXT)
+        autoModel.setPadding(0, Ui.dp(this, 12f), 0, 0)
+        cAi.addView(autoModel)
+
         val aiNote = TextView(this)
         aiNote.text = S7.t(this, "ai_note")
         aiNote.textSize = 12f
